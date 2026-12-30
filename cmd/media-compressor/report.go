@@ -193,28 +193,64 @@ func (r *report) printRenames(w io.Writer, all []runner.Outcome) {
 	}
 }
 
-// printNotes surfaces every case where a safety rule overrode the profile.
-// A note means the configuration asked for something this tool declined to do
-// to the file, which is the one thing worth reading proactively.
+// printNotes reports notes by level, the same split the web UI makes.
+//
+// Warnings and notable notes are listed file by file: a warning is something
+// now wrong on disk or in config, and a notable note is a rule overriding the
+// profile for that one file. Info notes are only counted, by cause, with one
+// example each. The commonest of them -- every audio track kept because the
+// language tags look untrustworthy -- fires on thousands of anime files, and
+// listing each one would bury the two sections above it.
 func (r *report) printNotes(w io.Writer) {
-	type entry struct{ path, note string }
-	var notes []entry
+	type entry struct {
+		path string
+		note decide.Note
+	}
+	byLevel := map[decide.NoteLevel][]entry{}
 	for _, o := range r.outcomes {
-		for _, n := range o.Plan.Notes {
-			notes = append(notes, entry{o.Path, n})
-		}
+		notes := o.Plan.Notes
 		if o.Result != nil {
-			for _, n := range o.Result.Notes {
-				notes = append(notes, entry{o.Path, n})
-			}
+			notes = append(append([]decide.Note(nil), notes...), o.Result.Notes...)
+		}
+		for _, n := range notes {
+			byLevel[n.Level] = append(byLevel[n.Level], entry{o.Path, n})
 		}
 	}
-	if len(notes) == 0 {
+
+	for _, section := range []struct {
+		level decide.NoteLevel
+		title string
+	}{
+		{decide.NoteWarning, "warnings (%d) -- something is wrong on disk or in config"},
+		{decide.NoteNotable, "notable (%d) -- a safety rule overrode the profile"},
+	} {
+		entries := byLevel[section.level]
+		if len(entries) == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "\n"+section.title+"\n", len(entries))
+		for _, e := range entries {
+			fmt.Fprintf(w, "  %s\n%s\n", r.rel(e.path), indent(e.note.Text))
+		}
+	}
+
+	info := byLevel[decide.NoteInfo]
+	if len(info) == 0 {
 		return
 	}
-	fmt.Fprintf(w, "\nsafety notes (%d) -- a rule overrode the profile\n", len(notes))
-	for _, n := range notes {
-		fmt.Fprintf(w, "  %s\n%s\n", r.rel(n.path), indent(n.note))
+	// Grouped by code, keeping the first text seen as the example.
+	counts, example := map[string]int{}, map[string]string{}
+	for _, e := range info {
+		if counts[e.note.Code] == 0 {
+			example[e.note.Code] = e.note.Text
+		}
+		counts[e.note.Code]++
+	}
+	codes := sortedKeys(counts)
+	sort.SliceStable(codes, func(i, j int) bool { return counts[codes[i]] > counts[codes[j]] })
+	fmt.Fprintf(w, "\ninfo -- standard processing that came out conservative, counted rather than listed\n")
+	for _, code := range codes {
+		fmt.Fprintf(w, "  %6d  %s\n", counts[code], example[code])
 	}
 }
 

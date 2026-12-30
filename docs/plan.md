@@ -882,6 +882,148 @@ its goroutine — so shutting the holding page down can return with the port
 still held, and the real web UI binds that same port a moment later. The
 listener is kept and closed explicitly. A test pins it.
 
+## Phase 9 — UI, the library level 🚧 in progress
+
+The reasoning is in [docs/ui-redesign.md](ui-redesign.md), which is the design
+record and does not change as this is built. This section is what has actually
+landed.
+
+Phase 5's UI worked at the scale it was built against and not at the scale the
+operator has: 5 libraries, upwards of 40,000 files. Five of its six tabs were
+the same noun — a file — sliced by decision state, which at that size makes
+every bucket either enormous or empty. The axis that does partition well, the
+library, was missing entirely.
+
+### What landed
+
+**`internal/store/library.go`.** A file belongs to whichever library it lives
+underneath, and that is derived, not stored. `path` is the primary key, so
+"under this root" is the half-open range `[root+"/", root+"0")` — `'0'` is the
+character after `'/'` — which rides the index directly and needs none of the
+underscore escaping a `LIKE` prefix does. A `library` column would have bought
+one `GROUP BY` and cost a migration plus a value that goes stale the moment a
+path is edited in YAML. The library is configuration; caching it in SQLite is
+the mixing this project exists to avoid.
+
+`LibraryStats` is one query of conditional sums per library. It returns two
+groups of numbers and the distinction matters:
+
+- **Six disjoint segments** — needs work, declined on the floor, left alone,
+  not yet decided, could not be planned, failed — which sum to the total
+  exactly. `TestSegmentsAccountForEveryFile` pins that. A stacked bar whose
+  segments do not add up is a bar quietly hiding files.
+- **Two overlapping chip counts** — every floor-declined file, and every noted
+  file. These deliberately overlap the six, because an encode declined on the
+  floor can still need a remux for its audio. That is right for a chip and
+  wrong for a bar, so they are named apart and commented.
+
+**Keyset pagination**, replacing the 250-row wall and every inconsistent
+apology for it. `WHERE <filter> AND path > ? ORDER BY path LIMIT 101` — one row
+more than asked for, which answers "is there a next page" with no second
+`COUNT`. Two sorts, not arbitrary sortable columns: path, and size descending
+with a `(size, path)` cursor. `TestKeysetPagingWalksEveryRowOnce` walks a whole
+bucket two rows at a time, in both orders, and checks it against one unpaged
+read — repeating or skipping a row at a page boundary is the classic bug here.
+
+**Three levels of page.** `/` is Now: the activity block, one stacked bar for
+the whole estate, a per-library row each with its own bar, and a needs-you
+line that is absent when there is nothing. `/library/{name}` is that library's
+bar and one table with segmented filter chips, **defaulting to needs work** —
+that default is the whole scale fix, since the nine-thousand-row buckets are
+one click away and never rendered by accident. `/file?path=` is everything
+known about one path, which did not exist before and was the biggest gap: the
+decision and its verbatim reason, the notes, the settle state, the failure
+history and every job that has touched it.
+
+**The floor histogram**, on the declined chip. Reason strings embed their own
+numbers — `"target bitrate 2410 kbps below floor 3000 kbps"` — so grouping by
+reason text collapses nothing. Banding by target bitrate does, and the running
+total reads directly as *a floor set this low would unlock this many files*.
+Each bar filters the table under it. On the seeded 41,000-file database the
+anime library's 2,058 declined files read as seven bands, and "would 2500
+unlock much?" answers itself: 1,499.
+
+### `base()` was the real cost, not rendering
+
+The page that had to be made to scale was not the big table. It was the
+layout. `base()` ran on every page load and computed the whole dashboard —
+eight aggregates, `notes <> ''` across both `files` and `jobs` on an unindexed
+text column, and a `GROUP BY action, video` over every row — for a nav that
+showed three badges. That is roughly ten scans of a 40,000-row table per page
+view, on the single connection the scanning pass writes through.
+
+The badges are gone, the nav is three items, and `base()` now reads nothing
+from the database at all. Each page asks only for what it draws. Measured on
+the seeded database: Now 96 ms, Libraries 81 ms, a library page 19 ms. The
+activity poll still touches no database whatsoever, which is unchanged and
+deliberate.
+
+Schema 2 adds `files(action, video)` and drops `files(action)`, which the
+composite covers on its leading column. A redundant index is not free when a
+scan writes 40,000 rows in one transaction.
+
+### Note levels, and the four old pages gone
+
+**Every note carries a level and a code, set where it is raised.** `decide.Note`
+is `{Level, Code, Text}`; the level is one of info, notable or warning, and the
+code names the cause (`audio.tags-untrusted`, `audio.last-track-kept`,
+`owner.chown`, `owner.mode`, `replace.hardlinks`). Nothing anywhere works a
+level out from the sentence afterwards. `decide` stays pure: building a struct
+is no more I/O than building a string was.
+
+Stored as `level\tcode\ttext` per line in the existing `notes` column. No
+migration, no new table, and SQL can test for a level without parsing:
+`instr(char(10) || notes, '\n<level>\t')`. A line with no tab predates levels
+and reads back as info with no code. That is right for nearly all of them, and
+guessing a level by matching the old sentence is the drift levels exist to
+prevent. Those lines age out as files are re-decided or replaced. (The design
+record said `code\ttext` with the level looked up from the code. Storing the
+level explicitly keeps it at the raise site and needs no lookup table.)
+
+The levels, and where each shows:
+
+- **info**: the untrusted-tags note and the hardlink note. Shown on the file
+  page and behind an *info notes* chip, and left out of the History table. On
+  the seeded 41,020-file database the anime library's info chip reads 4,400
+  of 11,000, which is the count that made the old Notes badge mean nothing.
+- **notable**: the last-audio-track guard. A *notable* chip on the library
+  page. The two chips split noted files by their highest level, so they are
+  disjoint and sum to the old single count.
+- **warning**: the two ownership notes. One line per code on Now, counting
+  distinct files over jobs started in the last week, with the newest note
+  quoted verbatim under it and a link to that file. On the seeded database,
+  with every one of 3,000 recent jobs carrying the ownership warning, it
+  draws as one line reading "3000 files replaced in the last week could not
+  be given their original owner", and the Now page took 80 ms.
+
+The week is a window rather than "ever" because the jobs table keeps
+everything, and a PUID that was wrong for one afternoon should not stay on the
+front page for good. Fixing the cause clears the line within the week.
+
+The `plan`/`run` report makes the same split: warnings and notable notes per
+file, info counted by cause with one example.
+
+**Ownership deduplication did not have to wait for reason codes.** The plan
+said it did, because it has the same shape as failure category C. But notes
+were already a separate channel from errors, and a note code is all the
+grouping needs. Failures still wait on their own codes.
+
+**`/queue`, `/skipped`, `/notes` and `/blocked` are deleted**, with the footer
+disclosure that linked them, `listLimit`, and the store queries only they used
+(`DecisionGroups`, `FilesByDecision`, `FilesWithNotes`, `JobsWithNotes`,
+`NoteCounts`, `PendingCount`, `PendingFiles`). `BlockedFiles` stays: the
+`status` command uses it. The failed line on Now used to point at `/blocked`.
+It is now one line per library, each linking to that library's failed chip.
+
+### Still to do
+
+- **Reason codes for failures**, recorded where the error is raised
+  (`ffmpeg.decode`, `verify.duration`, `refused.symlink`, `env.device`) and
+  never regex-matched out of the message afterwards. The rest of the failure
+  taxonomy waits on this: collapsing category C to one line per cause, not
+  styling category D as a fault or retrying it three times to reach the
+  answer it had immediately, and a Failures page that is only A and B.
+
 ## Deferred, deliberately
 
 Revisit only once phases 1–6 are running in production:

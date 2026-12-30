@@ -3,7 +3,8 @@
 
 # Generated. Suppress from diffs and from language stats so a dependency bump
 # doesn't bury the real change in a review.
-go.sum  -diff linguist-generated
+go.sum   -diff linguist-generated
+uv.lock  -diff linguist-generated
 
 # Shell scripts and Dockerfiles break with CRLF.
 *.sh        text eol=lf

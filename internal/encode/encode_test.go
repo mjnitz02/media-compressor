@@ -377,6 +377,34 @@ func TestTheReplacementKeepsTheOriginalsPermissions(t *testing.T) {
 	}
 }
 
+// A hardlinked source is worth a line on the file page and nothing more: the
+// replace worked, and the space comes back when the other link goes. It must
+// be info, because an *arr stack hardlinks every import and a warning on each
+// of them would bury the warnings that mean something.
+//
+// The same run also pins the other half: replacing a file this process owns
+// adopts its owner without complaint, so a clean replace raises no ownership
+// warning at all.
+func TestAHardlinkedSourceIsAnInfoNoteAndNotAWarning(t *testing.T) {
+	requireFFmpeg(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "Film.mkv")
+	makeClip(t, src, "eng", "fra")
+	if err := os.Link(src, filepath.Join(dir, "seeding copy.mkv")); err != nil {
+		t.Skipf("this filesystem cannot hardlink: %v", err)
+	}
+
+	r, pl := plan(t, src, remuxProfile())
+	res := mustRun(t, Encoder{}, r, pl)
+
+	if len(res.Notes) != 1 {
+		t.Fatalf("notes = %+v, want exactly the hardlink note", res.Notes)
+	}
+	if n := res.Notes[0]; n.Level != decide.NoteInfo || n.Code != NoteHardlinks {
+		t.Errorf("hardlink note is %s/%s, want %s/%s", n.Level, n.Code, decide.NoteInfo, NoteHardlinks)
+	}
+}
+
 func TestNothingIsWrittenUntilRunIsCalled(t *testing.T) {
 	requireFFmpeg(t)
 	dir := t.TempDir()

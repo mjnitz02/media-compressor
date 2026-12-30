@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"syscall"
+
+	"github.com/mjnitz02/media-compressor/internal/decide"
 )
 
 // deviceOf returns the filesystem device a file lives on.
@@ -41,18 +43,22 @@ func linkCount(info fs.FileInfo) uint64 {
 //
 // Neither failure is worth abandoning a verified encode over -- the file is
 // correct, only its metadata is not -- so both are reported rather than
-// returned as errors.
-func adoptOwnership(path string, src fs.FileInfo) string {
+// returned as errors. Both are warnings: the file on disk now has the wrong
+// metadata. Running as the uid that owns the library makes the chown a
+// same-owner one the kernel always allows, so a failure means either PUID/PGID
+// do not match the library, or this one file was owned by somebody unexpected.
+func adoptOwnership(path string, src fs.FileInfo) (decide.Note, bool) {
 	if err := os.Chmod(path, src.Mode().Perm()); err != nil {
-		return fmt.Sprintf("could not set permissions %v on the replacement: %v", src.Mode().Perm(), err)
+		return decide.Note{Level: decide.NoteWarning, Code: NoteOwnerMode, Text: fmt.Sprintf(
+			"could not set permissions %v on the replacement: %v", src.Mode().Perm(), err)}, true
 	}
 	st, ok := src.Sys().(*syscall.Stat_t)
 	if !ok {
-		return ""
+		return decide.Note{}, false
 	}
 	if err := os.Chown(path, int(st.Uid), int(st.Gid)); err != nil {
-		// Expected when not running as root, which is why it is only a note.
-		return fmt.Sprintf("could not set owner %d:%d on the replacement: %v", st.Uid, st.Gid, err)
+		return decide.Note{Level: decide.NoteWarning, Code: NoteOwnerChown, Text: fmt.Sprintf(
+			"could not set owner %d:%d on the replacement: %v", st.Uid, st.Gid, err)}, true
 	}
-	return ""
+	return decide.Note{}, false
 }

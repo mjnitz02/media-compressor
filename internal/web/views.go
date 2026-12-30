@@ -2,21 +2,23 @@ package web
 
 import (
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/mjnitz02/media-compressor/internal/daemon"
-	"github.com/mjnitz02/media-compressor/internal/decide"
+	"github.com/mjnitz02/media-compressor/internal/encode"
 	"github.com/mjnitz02/media-compressor/internal/store"
 )
 
-// listLimit is how many rows a listing page shows. The library is 20,000
-// files; a page of all of them would be useless as well as slow, and the
-// question these pages answer ("is it doing the right thing?") is answered by
-// the first screenful plus the count.
-const listLimit = 250
-
-// page is what every template can rely on being there: the counts in the nav,
-// the clock, and whatever the loop is doing.
+// page is what every template can rely on being there: the clock, and
+// whatever the loop is doing.
+//
+// It is deliberately almost empty. The first version computed the whole
+// dashboard here -- eight aggregates, two unindexed scans over `notes`, and a
+// GROUP BY over every file -- on every page load, for a nav that showed three
+// badges. That is roughly ten scans of a 40,000-row table per page view, on
+// the single connection the scanning pass is writing through. The badges are
+// gone and so is the cost: each page now asks only for what it draws.
 type page struct {
 	Title   string
 	Nav     string
@@ -29,35 +31,14 @@ type page struct {
 	Activity  *daemon.Activity
 	HasEngine bool
 
-	Counts  store.Counts
-	Pending int
-	Notes   int
-
 	// Message is a one-off line above the page, for the result of a button.
 	Message string
 }
 
-// base gathers what the layout needs. Every page pays for it, which is a
-// handful of COUNT queries against a database this size.
+// base gathers what the layout needs, which is the activity block and nothing
+// from the database at all.
 func (s *Server) base(r *http.Request, nav, title string) (page, error) {
-	ctx := r.Context()
 	p := page{Title: title, Nav: nav, Version: s.opts.Version, Now: s.now()}
-
-	counts, err := s.opts.Store.Counts(ctx)
-	if err != nil {
-		return p, err
-	}
-	p.Counts = counts
-
-	if p.Pending, err = s.opts.Store.PendingCount(ctx); err != nil {
-		return p, err
-	}
-	noteFiles, noteJobs, err := s.opts.Store.NoteCounts(ctx)
-	if err != nil {
-		return p, err
-	}
-	p.Notes = noteFiles + noteJobs
-
 	if s.opts.Engine != nil {
 		a := s.opts.Engine.Activity()
 		p.Activity, p.HasEngine = &a, true
@@ -65,33 +46,7 @@ func (s *Server) base(r *http.Request, nav, title string) (page, error) {
 	return p, nil
 }
 
-// library is one configured library, for the overview. It is read from the
-// config rather than the database because it is configuration: what the
-// operator asked for, next to what has happened.
-type library struct {
-	Name      string
-	Profile   string
-	Container string
-	Paths     []string
-}
-
-func (s *Server) libraries() []library {
-	if s.opts.Config == nil {
-		return nil
-	}
-	out := make([]library, 0, len(s.opts.Config.Libraries))
-	for _, l := range s.opts.Config.Libraries {
-		out = append(out, library{
-			Name:      l.Name,
-			Profile:   l.Profile.Name,
-			Container: string(l.Profile.Container),
-			Paths:     l.Paths,
-		})
-	}
-	return out
-}
-
-// minAge is the settle period, which the queue page needs in order to say why
+// minAge is the settle period, which the file views need in order to say why
 // a file is not eligible yet.
 func (s *Server) minAge() time.Duration {
 	if s.opts.Config == nil {
@@ -100,29 +55,139 @@ func (s *Server) minAge() time.Duration {
 	return time.Duration(s.opts.Config.Scanner.MinAgeSeconds) * time.Second
 }
 
-type overviewPage struct {
-	page
-	Groups    []store.DecisionGroup
-	Jobs      []store.JobRecord
-	Libraries []library
+// libraryFor names the library a path belongs to, or "" when it is under
+// none. The library is configuration, so this asks the config -- it is never
+// read back out of the database.
+func (s *Server) libraryFor(path string) string {
+	if s.opts.Config == nil {
+		return ""
+	}
+	if lib, ok := s.opts.Config.LibraryFor(path); ok {
+		return lib.Name
+	}
+	return ""
 }
 
-func (s *Server) overview(w http.ResponseWriter, r *http.Request) error {
-	base, err := s.base(r, "overview", "Overview")
+// needsYou is one actionable line on the Now page. The list is empty far more
+// often than not, and when it is, the page shows nothing at all rather than a
+// reassuring green row -- the absence is the message.
+type needsYou struct {
+	Text  string
+	Href  string
+	Count int
+
+	// Detail is a verbatim example under the line, for a warning grouped
+	// from many notes: the grouping says how many, the example says what.
+	Detail string
+}
+
+// warningWindow is how far back the Now page looks for warnings. The jobs
+// table keeps everything forever, so without a window a PUID that was wrong
+// for one afternoon would sit on the front page for good. A week is long
+// enough that a weekly glance still catches it, and short enough that fixing
+// the cause visibly clears it.
+const warningWindow = 7 * 24 * time.Hour
+
+// warningAdvice says where to look for the warning codes whose usual cause is
+// known. It never replaces the note: the verbatim text of the newest one is
+// shown under it as the detail.
+var warningAdvice = map[string]string{
+	encode.NoteOwnerChown: "could not be given their original owner. If that is most " +
+		"replacements, PUID/PGID do not match the account that owns the library; if it " +
+		"is a few, those files were owned by somebody unexpected.",
+	encode.NoteOwnerMode: "could not be given their original permissions.",
+}
+
+type nowPage struct {
+	page
+	Estate    store.LibraryStats
+	EstateBar []barSegment
+	Libraries []libraryView
+
+	NeedsYou []needsYou
+	Saved    int64
+	Done     int
+}
+
+// now answers only two questions: what is happening, and does anything need
+// me.
+//
+// What it no longer does is show four tables. The config dump moved to the
+// Libraries page, the decision rollup and the recent-passes and recent-jobs
+// tables to the pages that are about those things. A landing page with four
+// tables on it is a table of tables.
+func (s *Server) nowView(w http.ResponseWriter, r *http.Request) error {
+	base, err := s.base(r, "now", "Now")
 	if err != nil {
 		return err
 	}
-	groups, err := s.opts.Store.DecisionGroups(r.Context())
+	estate, err := s.opts.Store.LibraryStats(r.Context(), nil)
 	if err != nil {
 		return err
 	}
-	jobs, err := s.opts.Store.RecentJobs(r.Context(), 8)
+	libs, err := s.libraryViews(r)
 	if err != nil {
 		return err
 	}
-	return s.render(w, "overview", overviewPage{
-		page: base, Groups: groups, Jobs: jobs, Libraries: s.libraries(),
-	})
+
+	p := nowPage{page: base, Estate: estate, EstateBar: segments(estate), Libraries: libs}
+	for _, l := range libs {
+		p.Saved += l.Work.BytesSaved
+		p.Done += l.Work.Done
+	}
+
+	// Only genuinely actionable things belong here. A failed encode means the
+	// source may be damaged and wants looking at; a conservative decision
+	// does not, however many files it covers.
+	//
+	// One line per library, each landing on that library's failed chip,
+	// because that is a page that lists exactly those files. Failures under
+	// no configured library -- a path since taken out of the YAML -- get a
+	// line of their own so the total still adds up, with nowhere to link.
+	attributed := 0
+	for _, l := range libs {
+		if l.Stats.Failed == 0 {
+			continue
+		}
+		attributed += l.Stats.Failed
+		p.NeedsYou = append(p.NeedsYou, needsYou{
+			Count: l.Stats.Failed,
+			Text:  "in " + l.Name + " failed -- held back, the source may be damaged",
+			Href:  listing{Library: l.Name, Sort: store.SortPath}.withFilter(store.FilterFailed).pageHref(),
+		})
+	}
+	if orphans := estate.Failed - attributed; orphans > 0 {
+		p.NeedsYou = append(p.NeedsYou, needsYou{
+			Count: orphans,
+			Text:  "failed under a path that is no longer in any library -- held back",
+		})
+	}
+
+	// Warnings, one line per cause. A wrong PUID/PGID raises the same one on
+	// every replacement, and that is one problem with a count, not a list.
+	warnings, err := s.opts.Store.RecentWarnings(r.Context(), s.now().Add(-warningWindow))
+	if err != nil {
+		return err
+	}
+	for _, g := range warnings {
+		advice, ok := warningAdvice[g.Code]
+		if !ok {
+			advice = "raised a warning."
+		}
+		p.NeedsYou = append(p.NeedsYou, needsYou{
+			Count:  g.Files,
+			Text:   "replaced in the last week " + advice,
+			Detail: g.Example,
+			Href:   "/file?" + url.Values{"path": {g.ExamplePath}}.Encode(),
+		})
+	}
+	if estate.Total == 0 {
+		p.NeedsYou = append(p.NeedsYou, needsYou{
+			Text: "Nothing has been scanned yet. Start the daemon, or run " +
+				"media-compressor scan -library NAME.",
+		})
+	}
+	return s.render(w, "now", p)
 }
 
 // fileRow is a file plus the two questions the database alone cannot answer:
@@ -149,126 +214,81 @@ func (s *Server) rows(files []store.FileState) []fileRow {
 	return out
 }
 
-type queuePage struct {
+// filesFragment is the sentinel's reply: the next batch of rows, and a fresh
+// sentinel after them.
+func (s *Server) filesFragment(w http.ResponseWriter, r *http.Request) error {
+	l := readListing(r)
+	lib, ok, err := s.findLibrary(l.Library)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		http.NotFound(w, r)
+		return nil
+	}
+	body, err := s.listRows(r, l, lib.Paths)
+	if err != nil {
+		return err
+	}
+	return s.renderFragment(w, "filerows", body)
+}
+
+type filePage struct {
 	page
-	Files     []fileRow
-	Total     int
-	Truncated bool
+
+	// AllNotes shows info-level notes in the job table. The file page is
+	// where info belongs; the History page leaves it out, because the
+	// commonest info note rides along on a large share of anime jobs.
+	AllNotes bool
+
+	Path    string
+	Found   bool
+	File    fileRow
+	Library string
+	Jobs    []store.JobRecord
 }
 
-func (s *Server) queue(w http.ResponseWriter, r *http.Request) error {
-	base, err := s.base(r, "queue", "Outstanding work")
-	if err != nil {
-		return err
-	}
-	files, err := s.opts.Store.PendingFiles(r.Context(), listLimit)
-	if err != nil {
-		return err
-	}
-	return s.render(w, "queue", queuePage{
-		page: base, Files: s.rows(files), Total: base.Pending,
-		Truncated: base.Pending > len(files),
-	})
-}
-
-type skippedPage struct {
-	page
-	Groups    []store.DecisionGroup
-	Files     []fileRow
-	Action    string
-	Video     string
-	Selected  string
-	Truncated bool
-}
-
-// skipped is the screen this whole package is for. The table at the top is
-// the shape of the library in six rows; the list under it is the files in one
-// of those buckets, each with the reason it was given.
-func (s *Server) skipped(w http.ResponseWriter, r *http.Request) error {
-	base, err := s.base(r, "skipped", "Decisions")
-	if err != nil {
-		return err
-	}
-	groups, err := s.opts.Store.DecisionGroups(r.Context())
-	if err != nil {
-		return err
+// fileView is everything known about one path, in one place.
+//
+// This view did not exist at all before, which was the biggest gap in the
+// UI: the decision, the notes, the settle state, the failure history and the
+// jobs that have touched a file were spread over four pages and joinable only
+// by eye. It is also where the detail that used to be crammed into table
+// cells belongs, which is what lets the library table stay one line per file.
+func (s *Server) fileView(w http.ResponseWriter, r *http.Request) error {
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		http.Error(w, "no path given", http.StatusBadRequest)
+		return nil
 	}
 
-	action := decide.Action(r.URL.Query().Get("action"))
-	video := decide.VideoDecision(r.URL.Query().Get("video"))
-	chosen := action != "" || video != ""
-	if !chosen {
-		// The default view is the one worth auditing: encodes this tool
-		// declined because the target bitrate came out under the floor. The
-		// stack this replaces declined 7,880 files that way.
-		video = decide.VideoSkippedFloor
+	base, err := s.base(r, "", shortName(path))
+	if err != nil {
+		return err
+	}
+	p := filePage{page: base, AllNotes: true, Path: path, Library: s.libraryFor(path)}
+
+	f, ok, err := s.opts.Store.FileByPath(r.Context(), path)
+	if err != nil {
+		return err
+	}
+	p.Found = ok
+	if ok {
+		p.File = s.rows([]store.FileState{f})[0]
 	}
 
-	files, err := s.opts.Store.FilesByDecision(r.Context(), action, video, listLimit)
-	if err != nil {
+	// The jobs are worth showing even for a path the store has forgotten: a
+	// successful replace drops the row, so the history is all that is left.
+	if p.Jobs, err = s.opts.Store.JobsForPath(r.Context(), path, 20); err != nil {
 		return err
 	}
-	if len(files) == 0 && !chosen {
-		// Nothing has been declined on the floor, which is a fine answer but
-		// a poor first screen. Show everything instead of an empty table
-		// nobody asked for.
-		action, video = "", ""
-		if files, err = s.opts.Store.FilesByDecision(r.Context(), "", "", listLimit); err != nil {
-			return err
-		}
-	}
-	return s.render(w, "skipped", skippedPage{
-		page: base, Groups: groups, Files: s.rows(files),
-		Action: string(action), Video: string(video),
-		Selected: describeBucket(action, video), Truncated: len(files) == listLimit,
-	})
-}
-
-type notesPage struct {
-	page
-	Files []fileRow
-	Jobs  []store.JobRecord
-}
-
-// notes is the page to read proactively. A note means a safety rule overrode
-// the configuration -- most often that dropping the last audio track was
-// refused -- which is the config asking for something this tool would not do.
-func (s *Server) notes(w http.ResponseWriter, r *http.Request) error {
-	base, err := s.base(r, "notes", "Safety notes")
-	if err != nil {
-		return err
-	}
-	files, err := s.opts.Store.FilesWithNotes(r.Context(), listLimit)
-	if err != nil {
-		return err
-	}
-	jobs, err := s.opts.Store.JobsWithNotes(r.Context(), 50)
-	if err != nil {
-		return err
-	}
-	return s.render(w, "notes", notesPage{page: base, Files: s.rows(files), Jobs: jobs})
-}
-
-type blockedPage struct {
-	page
-	Files []fileRow
-}
-
-func (s *Server) blocked(w http.ResponseWriter, r *http.Request) error {
-	base, err := s.base(r, "blocked", "Held back")
-	if err != nil {
-		return err
-	}
-	files, err := s.opts.Store.BlockedFiles(r.Context(), listLimit)
-	if err != nil {
-		return err
-	}
-	return s.render(w, "blocked", blockedPage{page: base, Files: s.rows(files)})
+	return s.render(w, "file", p)
 }
 
 type historyPage struct {
 	page
-	Jobs []store.JobRecord
+	AllNotes bool // always false here; see filePage
+	Jobs     []store.JobRecord
 }
 
 func (s *Server) history(w http.ResponseWriter, r *http.Request) error {
@@ -330,6 +350,10 @@ func (s *Server) startPass(w http.ResponseWriter, r *http.Request) error {
 // retry clears the backoff on one file that failed. It writes to the database
 // and nothing else: the file is tried again on the next pass, through exactly
 // the same checks as any other file.
+//
+// It answers in whichever shape the caller asked for, because a reply that is
+// a table row cannot be swapped into the file page and a paragraph cannot be
+// swapped into a table.
 func (s *Server) retry(w http.ResponseWriter, r *http.Request) error {
 	path := r.FormValue("path")
 	if path == "" {
@@ -339,19 +363,8 @@ func (s *Server) retry(w http.ResponseWriter, r *http.Request) error {
 	if err := s.opts.Store.ClearFailures(r.Context(), path); err != nil {
 		return err
 	}
-	return s.renderFragment(w, "retried", path)
-}
-
-// describeBucket names the selected group in the words the rest of the UI
-// uses, so the heading of the list matches the row that was clicked.
-func describeBucket(a decide.Action, v decide.VideoDecision) string {
-	switch {
-	case a != "" && v != "":
-		return actionLabel(a) + ", " + videoLabel(v)
-	case a != "":
-		return actionLabel(a)
-	case v != "":
-		return videoLabel(v)
+	if r.FormValue("as") == "line" {
+		return s.renderFragment(w, "retried-line", path)
 	}
-	return "every decided file"
+	return s.renderFragment(w, "retried", path)
 }

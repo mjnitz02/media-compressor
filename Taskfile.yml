@@ -1,0 +1,129 @@
+---
+# Task runner for local development and CI (https://taskfile.dev).
+# `task` with no arguments lists everything. CI calls these same tasks, so
+# `task <name>` behaves the same locally and in GitHub Actions.
+#
+# Task and prek are pinned in uv.lock (see pyproject.toml), so `uv run task <name>`
+# always runs the locked version. `uv tool install go-task-bin` puts a bare `task`
+# on your PATH. golangci-lint and gitleaks are pinned in scripts/tools.sh and
+# downloaded into .tools/ the first time a task needs them.
+#
+# Override a variable on the command line, e.g.
+#   task build VERSION=0.2.0
+version: '3'
+
+set: [errexit, nounset, pipefail]
+
+vars:
+  # Tools are called by full path: Task looks commands up on the PATH it started
+  # with, so changing PATH in `env:` would not change which binary runs.
+  TOOLS: '{{.ROOT_DIR}}/.tools/bin'
+  # Stamped into the binary as main.version. Release builds pass the real
+  # number; a local build says "dev".
+  VERSION: '{{.VERSION | default "dev"}}'
+
+tasks:
+  default:
+    desc: List every task
+    silent: true
+    cmds:
+      - '{{.TASK_EXE}} --list --sort none'
+
+  # ---- Setup ----
+
+  install:
+    desc: Install the pinned tooling (Task, prek, golangci-lint, gitleaks)
+    cmds:
+      - uv sync --locked
+      - task: tools
+
+  # Does nothing when .tools/ already holds the pinned versions.
+  tools:
+    desc: Download the tools pinned in scripts/tools.sh into .tools/
+    silent: true
+    cmds:
+      - scripts/tools.sh
+
+  # --force replaces any hook script prek would otherwise keep chaining to.
+  pre-commit-install:
+    desc: Install the git pre-commit hooks (prek)
+    cmds:
+      - uv run prek install --force
+
+  pre-commit:
+    desc: Run every pre-commit hook against all files, not just staged ones
+    cmds:
+      - uv run prek run --all-files
+
+  # ---- Linting ----
+
+  lint-format:
+    desc: Format Go sources with gofmt
+    cmds:
+      - gofmt -w .
+
+  # golangci-lint's `standard` set includes go vet; .golangci.yml has the rest.
+  lint-check:
+    desc: Run golangci-lint
+    deps: [tools]
+    cmds:
+      - '{{.TOOLS}}/golangci-lint run'
+
+  # Sequential on purpose: `deps:` would run these in parallel, and a formatter
+  # and a linter working on the same files at once is a race.
+  lint:
+    desc: Format, then run every linter
+    cmds:
+      - task: lint-format
+      - task: lint-check
+
+  # Staged changes only; run by the pre-commit hook.
+  secrets:
+    desc: Scan staged changes for leaked secrets (gitleaks)
+    deps: [tools]
+    cmds:
+      - '{{.TOOLS}}/gitleaks git --pre-commit --staged --config .gitleaks.toml --redact --no-banner -v'
+
+  secrets-scan:
+    desc: Scan the full git history for leaked secrets (gitleaks)
+    deps: [tools]
+    cmds:
+      - '{{.TOOLS}}/gitleaks git --config .gitleaks.toml --redact --no-banner -v'
+
+  # Every hook over the whole tree (a hook that rewrites a file fails the run),
+  # then the history scan. CI runs these two halves as its `lint` and `secrets`
+  # jobs.
+  check:
+    desc: Every hook over the whole tree, then the history scan
+    cmds:
+      - task: pre-commit
+      - task: secrets-scan
+
+  # ---- Build and test ----
+
+  # The encoder's and runner's tests generate clips with ffmpeg's testsrc. With
+  # no ffmpeg on PATH they skip themselves, and the interesting half of the
+  # suite does not run. -race because the runner is two worker pools and a
+  # daemon watching them through a callback.
+  test:
+    desc: Run the tests with the race detector; args after -- go to go test
+    cmds:
+      - go test -race {{.CLI_ARGS | default "./..."}}
+
+  build:
+    desc: Build the binary for this machine (./media-compressor)
+    cmds:
+      - go build -trimpath -ldflags "-X main.version={{.VERSION}}" -o media-compressor ./cmd/media-compressor
+
+  # linux/amd64 only: the Dockerfile refuses any other architecture, because the
+  # encoders it exists to drive are Intel QSV and VAAPI. On Apple Silicon this
+  # builds under emulation and is slow; CI's `image` job is the real check.
+  image:
+    desc: Build the container image as media-compressor:dev
+    cmds:
+      - docker build --platform linux/amd64 --build-arg VERSION={{.VERSION}} -t media-compressor:dev .
+
+  clean:
+    desc: Remove build output and the downloaded tools
+    cmds:
+      - rm -rf media-compressor .tools

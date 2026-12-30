@@ -1,7 +1,30 @@
 {{define "main"}}
 <p class="lede">Every file this tool has replaced, newest first. A failed row means the work went wrong and the original was left exactly as it was — nothing is ever deleted except after a verified replacement.</p>
 
+{{if and .HasEngine .Activity.Recent}}
+<h2>Recent passes</h2>
+<table>
+  <thead><tr><th>Library</th><th>Started</th><th>Took</th><th class="num">Considered</th><th class="num">Encoded</th><th class="num">Remuxed</th><th class="num">Failed</th><th class="num">Reclaimed</th></tr></thead>
+  <tbody>
+  {{range .Activity.Recent}}
+    <tr>
+      <td>{{if .Library}}{{.Library}}{{else}}{{.Target}}{{end}}</td>
+      <td class="muted">{{ago .Started $.Now}}</td>
+      <td class="muted">{{duration .Elapsed}}</td>
+      <td class="num">{{.Considered}}</td>
+      <td class="num">{{.Encoded}}</td>
+      <td class="num">{{.Remuxed}}</td>
+      <td class="num {{if .Failed}}bad{{end}}">{{.Failed}}</td>
+      <td class="num">{{if .Saved}}{{bytes .Saved}}{{else}}--{{end}}</td>
+    </tr>
+    {{if .Err}}<tr class="detail bad"><td colspan="8">{{.Err}}</td></tr>{{end}}
+  {{end}}
+  </tbody>
+</table>
+{{end}}
+
 {{if .Jobs}}
+<h2>Every file replaced</h2>
 {{template "jobtable" .}}
 {{else}}
 <p class="empty">No work has been carried out yet.</p>

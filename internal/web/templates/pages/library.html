@@ -1,0 +1,71 @@
+{{define "main"}}
+{{with .Library}}
+{{template "barlegend" .Bar}}
+<p class="muted">
+  {{.Stats.Total}} files · {{bytes .Stats.Bytes}} on disk ·
+  profile <strong>{{.Profile}}</strong> · container {{.Container}} ·
+  last finished {{if .Work.LastFinished}}{{ago .Work.LastFinished .Now}}{{else}}never{{end}}
+  {{if .Work.BytesSaved}}· {{bytes .Work.BytesSaved}} reclaimed{{end}}
+</p>
+<p class="paths muted">{{range .Paths}}<span>{{.}}</span>{{end}}</p>
+{{end}}
+
+{{/* The counts on these chips are exact, from one aggregate over the
+     library. The rows underneath are paged. That combination is what lets
+     this page say "8,901 left alone" without ever rendering 8,901 rows. */}}
+<nav class="chips">
+  {{range .Chips}}
+  <a href="{{.Href}}" class="chip {{if .On}}on{{end}}">{{.Label}} <span class="n">{{.Count}}</span></a>
+  {{end}}
+</nav>
+
+<form class="search" method="get" action="/library/{{.Library.Name}}">
+  <input type="hidden" name="state" value="{{.Listing.Filter}}">
+  <input type="hidden" name="sort" value="{{.Listing.Sort}}">
+  <input type="search" name="q" value="{{.Listing.Search}}" placeholder="part of a path" aria-label="search this library">
+  <button type="submit" class="quiet">Search</button>
+  {{if .Listing.Search}}<a class="quiet" href="{{.ByPath}}">clear</a>{{end}}
+  <span class="spacer"></span>
+  <span class="muted">order:</span>
+  <a href="{{.ByPath}}" class="{{if eq .Listing.Sort "path"}}on{{end}}">path</a>
+  <a href="{{.BySize}}" class="{{if eq .Listing.Sort "size"}}on{{end}}">biggest first</a>
+</form>
+
+{{if .Floor}}
+<h2>How far under the floor they landed</h2>
+<p class="lede">A list of several thousand declined files cannot answer the question worth asking, because the reasons embed their own numbers. This can: each band is the files whose target bitrate came out in that range, and the running total is how many a floor set that low would unlock. The floor is the single most important quality control here, so treat a change to it as a change to the golden corpus.</p>
+<table class="histogram">
+  <thead><tr><th>Target bitrate</th><th>Files</th><th class="num">In this band</th><th class="num">At or under</th><th class="num">On disk</th></tr></thead>
+  <tbody>
+  {{range .Floor}}
+    <tr class="{{if .On}}on{{end}}">
+      <td class="num"><a href="{{.Href}}">{{.FromKbps}}–{{.ToKbps}} kbps</a></td>
+      <td class="histbar"><span style="{{width .Pct}}"></span></td>
+      <td class="num">{{.Count}}</td>
+      <td class="num muted">{{.Cumulative}}</td>
+      <td class="num muted">{{bytes .Bytes}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{if .Listing.BandFrom}}
+<p class="muted">Showing only {{.Listing.BandFrom}}–{{.Listing.BandTo}} kbps. <a href="{{.AllBands}}">All {{.FloorTotal}} of them</a>.</p>
+{{end}}
+{{end}}
+
+{{if .Rows.Files}}
+<table class="files">
+  <thead>
+    <tr><th>File</th><th>What</th><th class="num">Size</th><th class="num">Bitrate</th><th>Reason</th><th>State</th></tr>
+  </thead>
+  <tbody>
+    {{template "filerows" .Rows}}
+  </tbody>
+</table>
+{{else}}
+<p class="empty">
+  Nothing here{{if .Listing.Search}} matches “{{.Listing.Search}}”{{end}}.
+  {{if eq .Listing.Filter "needs-work"}}Every file this library has scanned is already as its profile wants it.{{end}}
+</p>
+{{end}}
+{{end}}

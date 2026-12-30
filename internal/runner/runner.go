@@ -477,7 +477,7 @@ func (r *Runner) execute(ctx context.Context, q *queue.Queue, it queue.Item, out
 			// that recorded it is deleted the moment the file is replaced --
 			// so without this, the notes worth reading are exactly the ones
 			// that disappear.
-			notes := append([]string(nil), out.Plan.Notes...)
+			notes := append([]decide.Note(nil), out.Plan.Notes...)
 			if res != nil {
 				notes = append(notes, res.Notes...)
 			}

@@ -53,6 +53,8 @@ jobs:
           # Always the current tip of main rather than the commit that
           # triggered the run, so a queued run never releases a stale commit.
           ref: main
+          # Nothing here pushes with git: the tag is made by `gh release create`.
+          persist-credentials: false
           fetch-depth: 0  # all tags, to find the latest release
 
       - name: Work out the next version
@@ -90,7 +92,10 @@ jobs:
         if: steps.plan.outputs.release == 'true'
         with:
           go-version-file: go.mod
-          cache: true
+          # No cache: this job builds the binary it publishes, and a cache
+          # written by some other run is an input nobody reviewed. It costs
+          # about a minute, once per release.
+          cache: false
 
       # The tests have already run on this commit via CI, but a release is the
       # one build nobody gets to re-do, so they run again here.

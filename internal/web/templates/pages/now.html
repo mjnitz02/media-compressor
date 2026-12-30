@@ -1,0 +1,35 @@
+{{define "main"}}
+{{/* This page answers only two questions: what is happening, and does
+     anything need me. Everything else moved to the level it belongs at. */}}
+
+{{if .NeedsYou}}
+<ul class="needsyou">
+  {{range .NeedsYou}}
+  <li>{{if .Count}}<strong>{{.Count}} {{if eq .Count 1}}file{{else}}files{{end}}</strong> {{end}}{{.Text}}
+    {{if .Href}}<a href="{{.Href}}">look</a>{{end}}
+    {{if .Detail}}<div class="muted example">newest: {{.Detail}}</div>{{end}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+{{if .Estate.Total}}
+<h2>Everything, in one bar</h2>
+{{template "barlegend" .EstateBar}}
+<p class="muted">
+  {{.Estate.Total}} files · {{bytes .Estate.Bytes}} on disk ·
+  {{.Done}} replaced so far, reclaiming {{bytes .Saved}}
+</p>
+
+{{if .Libraries}}
+<h2>By library</h2>
+<table class="libraries">
+  <thead><tr><th>Library</th><th>Shape</th><th>Last finished</th><th class="num">Reclaimed</th></tr></thead>
+  <tbody>
+  {{range .Libraries}}{{template "libraryrow" .}}{{end}}
+  </tbody>
+</table>
+{{end}}
+{{else}}
+<p class="empty">Nothing has been scanned yet. The shape of each library appears here once a pass has looked at it.</p>
+{{end}}
+{{end}}

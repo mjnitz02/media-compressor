@@ -229,9 +229,27 @@ type Result struct {
 	LastProgress Progress
 
 	// Notes are things that happened which are worth reading but did not
-	// stop the replacement.
-	Notes []string
+	// stop the replacement. Each carries its level; see decide.NoteLevel.
+	Notes []decide.Note
 }
+
+// The note codes the encoder raises. A code names the cause, which is what
+// lets the UI show "could not set the owner on 4,102 replacements" as one line
+// instead of 4,102.
+const (
+	// NoteOwnerMode: the replacement could not be given the original's
+	// permissions. A warning.
+	NoteOwnerMode = "owner.mode"
+
+	// NoteOwnerChown: the replacement could not be given the original's
+	// owner. A warning; see adoptOwnership for the two usual causes.
+	NoteOwnerChown = "owner.chown"
+
+	// NoteHardlinks: the original had other hard links, so the space is not
+	// reclaimed until they go. Info: nothing is wrong, it is just how
+	// hardlinks work.
+	NoteHardlinks = "replace.hardlinks"
+)
 
 // Run carries out a prepared job.
 //
@@ -284,7 +302,7 @@ func (e Encoder) Run(ctx context.Context, job *Job) (*Result, error) {
 	// A rename gives the new file the temp's mode and owner, which are this
 	// process's, not the library's. Copy them across first so the file the
 	// library ends up with looks like the one it had.
-	if note := adoptOwnership(job.TempPath, before); note != "" {
+	if note, ok := adoptOwnership(job.TempPath, before); ok {
 		res.Notes = append(res.Notes, note)
 	}
 
@@ -306,9 +324,9 @@ func (e Encoder) Run(ctx context.Context, job *Job) (*Result, error) {
 	}
 
 	if job.Hardlinks > 1 {
-		res.Notes = append(res.Notes, fmt.Sprintf(
+		res.Notes = append(res.Notes, decide.Note{Level: decide.NoteInfo, Code: NoteHardlinks, Text: fmt.Sprintf(
 			"the original had %d hard links, so the old data stays on disk until the other link(s) go",
-			job.Hardlinks))
+			job.Hardlinks)})
 	}
 	return res, nil
 }

@@ -1,0 +1,63 @@
+---
+# Run by prek (https://prek.j178.dev/), a Rust drop-in for pre-commit that reads
+# this file unchanged. `task pre-commit-install` installs the hooks once per
+# checkout; `task pre-commit` runs every hook against the whole tree, and CI's
+# `lint` job runs that. Tests are not a hook: they run in CI and by hand.
+
+# The vendored HTMX is upstream's file byte for byte; never rewrite it.
+exclude: ^internal/web/static/htmx\.min\.js$
+
+repos:
+  # prek runs these with its own built-in Rust implementations rather than
+  # cloning the repo and building a Python environment for them.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+      - id: check-added-large-files
+      - id: check-toml
+      - id: check-yaml
+      - id: check-merge-conflict
+      - id: detect-private-key
+
+  # Validate Taskfile.yml against Task's own JSON schema, so a misspelled key or
+  # a wrong type fails here rather than at run time.
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-taskfile
+
+  # These invoke tasks that operate on the whole tree, so filenames must not be
+  # appended: Task would treat one as a second task name. `files` decides whether
+  # a hook runs at all.
+  - repo: local
+    hooks:
+      # The gitleaks binary pinned in scripts/tools.sh, so the staged scan and CI's
+      # history scan are one version.
+      - id: secrets
+        name: Scan staged changes for secrets with gitleaks
+        entry: uv run task secrets
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: lint-format
+        name: Format with gofmt
+        entry: uv run task lint-format
+        language: system
+        pass_filenames: false
+        files: \.go$
+      - id: lint-check
+        name: Check code for lint errors with golangci-lint
+        entry: uv run task lint-check
+        language: system
+        pass_filenames: false
+        files: (\.go|^go\.(mod|sum)|^\.golangci\.yml)$
+      - id: uv-lock
+        name: uv.lock matches pyproject.toml
+        entry: uv lock --check
+        language: system
+        pass_filenames: false
+        files: ^(pyproject\.toml|uv\.lock)$

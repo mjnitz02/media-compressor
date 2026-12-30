@@ -99,7 +99,7 @@ encode (8)
       8412 kbps -> hevc 4206 kbps (min 2944, max 5467) via hevc_vaapi
       drop audio:2 dts (fra) -- language fra not in keep list
 
-safety notes (1) -- a rule overrode the profile
+notable (1) -- a safety rule overrode the profile
   Some Import.mkv
       kept audio track 0 (aac, language "chi") even though it matches no keep
       rule: dropping it would leave the file with no audio
@@ -146,21 +146,47 @@ off and `-listen` overrides the address. `serve` is the same pages with nothing
 running behind them — a read-only look at the database, which is what you want
 pointed at a copy of it.
 
-Six pages, and the third is the one that earns the whole thing:
+Three levels, because at 40,000 files the question is never "show me every
+file that was declined" but "how is the anime library doing":
 
-| Page | What it answers |
+| Level | What it answers |
 |---|---|
-| Overview | What has it seen, what has it decided, what has it saved |
-| Outstanding | What is queued, and for each file that is not eligible yet, why not |
-| **Decisions** | **What it concluded about every file, and why — in the words `decide` produced** |
-| Notes | Where a safety rule overrode the configuration |
-| Held back | What failed, what it said, and when it will try again |
-| History | Every file that has been replaced, with what ffmpeg said when one did not |
+| `/` **Now** | What is running, the whole estate as one bar, each library as a smaller one — and a line asking for your attention only when something genuinely needs it |
+| `/library/{name}` | That library's shape, then **one** table with filter chips, defaulting to the few hundred files that need work rather than the thousands that do not |
+| `/file?path=…` | **Everything about one path: the decision and its verbatim reason, the notes, whether it is eligible yet, the failure history, and every job that has touched it** |
+
+The counts on the chips are exact, from one aggregate over the library; the
+rows underneath are paged with a keyset cursor. That combination is what lets
+a page say "8,901 left alone" without ever rendering 8,901 rows.
+
+On the declined chip there is a histogram of how far under the bitrate floor
+each file landed, because the reasons embed their own numbers so a list cannot
+answer the question worth asking — *would dropping the floor to 2500 unlock
+much?* Each band filters the table beneath it. The floor is the single most
+important quality control here, so treat an answer you like as a reason to
+review the golden corpus, not as a reason to change the default.
 
 This tool declines far more files than it touches, on purpose, and the only way
 to know that the declining is right is to be able to read the reasons. So every
 row carries the reason string the decision engine produced, verbatim, rather
 than a status code the page translates back into English.
+
+Notes have three levels, set where each note is raised:
+
+| Level | Means | Where it shows |
+|---|---|---|
+| **info** | Standard processing came out conservative, and why. By far the commonest: every audio track kept because no track is in a primary language, so the tags are not trusted | The file page, and the *info notes* chip |
+| **notable** | A safety rule overrode the configuration for this one file, such as keeping the last audio track rather than leaving it silent | The *notable* chip on the library page |
+| **warning** | Something is now wrong on disk or in config, such as a replacement that could not be given its original owner | One line per cause on Now, with a count, for replacements in the last week |
+
+A wrong `PUID`/`PGID` makes the ownership warning fire on every replacement,
+so it shows as one line ("3000 files replaced in the last week could not be
+given their original owner") with the newest note quoted under it, never as
+3000 rows. The `plan`/`run` report makes the same split: warnings and notable
+notes listed per file, info notes counted by cause.
+
+See [docs/ui-redesign.md](docs/ui-redesign.md) for the reasoning and
+[docs/plan.md](docs/plan.md) for what is built.
 
 Two things on it write anything. **Run a pass now** asks the loop for the pass
 it would have made at the next interval — the same settle rules, the same
@@ -266,9 +292,22 @@ Requires Go 1.27+ and ffmpeg. No node, and no frontend build step: the pages
 are `html/template`, one stylesheet and one vendored copy of HTMX, all compiled
 into the binary.
 
-Every pull request runs four required checks: `go test -race` (with gofmt and
-`go vet`), `golangci-lint`, a gitleaks scan of the full history, and a build of
-the image that proves `hevc_vaapi` and `hevc_qsv` are in it and that the
+Day-to-day commands go through [Task](https://taskfile.dev), and `task` alone
+lists them. Task and the [prek](https://prek.j178.dev/) hook runner are pinned
+in `uv.lock`, and golangci-lint and gitleaks in `scripts/tools.sh`, so CI and a
+local run use the same versions. Python is not involved; uv is only the pin.
+
+```
+uv run task install              # Task, prek, golangci-lint, gitleaks
+uv run task pre-commit-install   # git hooks: gofmt, golangci-lint, gitleaks
+uv run task test                 # go test -race ./...
+uv run task lint                 # gofmt, then golangci-lint
+uv run task check                # every hook over the tree, then the history scan
+```
+
+Every pull request runs four required checks: `go test -race`, every git hook
+over the whole tree (gofmt, `golangci-lint` with `go vet`, and the rest), a
+gitleaks scan of the full history, and a build of the image that proves `hevc_vaapi` and `hevc_qsv` are in it and that the
 PUID/PGID drop works. CodeQL analyses the Go and the workflows alongside them.
 
 A merge to `main` publishes the image to GHCR and attaches the bare

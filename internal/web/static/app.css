@@ -136,9 +136,16 @@ tbody tr:last-child td { border-bottom: none; }
 td.path { max-width: 34rem; overflow-wrap: anywhere; }
 td.paths div { color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
 
-td.err { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.88rem; max-width: 32rem; }
 tr.detail td { padding-top: 0; border-bottom: 1px solid var(--line); font-size: 0.9rem; }
-tr.detail.note td, .note { color: var(--warn); }
+/* Notes by level. Info is the overwhelming majority and is deliberately the
+   quietest thing on the page; only a warning gets the warning colour. */
+.note { margin: 0.15rem 0; }
+.note.info { color: var(--muted); }
+.note.notable { color: var(--ink); }
+.note.warning { color: var(--warn); }
+.pill.info { color: var(--muted); }
+.pill.notable { color: var(--busy); }
+.pill.warning { color: var(--warn); }
 tr.cleared td { color: var(--accent); }
 
 .pill { font-size: 0.75rem; padding: 0.05rem 0.4rem; border-radius: 999px; border: 1px solid currentColor; }
@@ -157,3 +164,131 @@ code { font-size: 0.9em; }
 footer { max-width: 1150px; margin: 0 auto; padding: 2rem 1.5rem; color: var(--muted); font-size: 0.85rem; }
 
 form { display: inline; margin: 0; }
+
+/* ---- The stacked bar -------------------------------------------------- */
+/* One bar stands in for tens of thousands of rows. The segment colours are
+   the same vocabulary as the pills: green is settled, blue is work in hand,
+   grey is a deliberate no-op, red is wrong.  */
+
+.bar {
+	display: flex;
+	height: 10px;
+	border-radius: 5px;
+	overflow: hidden;
+	background: var(--line);
+	margin: 0.9rem 0 0.5rem;
+}
+.bar span { display: block; height: 100%; min-width: 2px; }
+.bar .work        { background: var(--busy); }
+.bar .alone       { background: var(--ok); }
+.bar .floor       { background: var(--line); box-shadow: inset 0 0 0 1px var(--muted); }
+.bar .undecided   { background: var(--muted); opacity: 0.45; }
+.bar .unplannable { background: var(--warn); }
+.bar .failed      { background: var(--bad); }
+
+.legend {
+	list-style: none;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35rem 1.1rem;
+	margin: 0 0 0.6rem;
+	padding: 0;
+	color: var(--muted);
+	font-size: 0.9rem;
+}
+.legend li { display: flex; align-items: center; gap: 0.4rem; }
+.swatch { width: 9px; height: 9px; border-radius: 2px; background: var(--line); flex: none; }
+.swatch.work { background: var(--busy); }
+.swatch.alone { background: var(--ok); }
+.swatch.floor { background: var(--line); box-shadow: inset 0 0 0 1px var(--muted); }
+.swatch.undecided { background: var(--muted); opacity: 0.45; }
+.swatch.unplannable { background: var(--warn); }
+.swatch.failed { background: var(--bad); }
+
+.libraries .barcell { width: 45%; min-width: 180px; }
+.libraries .bar { margin: 0.1rem 0 0.25rem; }
+.barnote { font-size: 0.85rem; }
+
+/* ---- Needs you ------------------------------------------------------- */
+/* Absent when there is nothing, which is most of the time. The absence is
+   the message, so this never renders a reassuring empty state.  */
+
+.needsyou {
+	list-style: none;
+	margin: 1rem 0 0;
+	padding: 0.7rem 0.9rem;
+	background: var(--card);
+	border: 1px solid var(--bad);
+	border-radius: 8px;
+	display: grid;
+	gap: 0.4rem;
+}
+.needsyou a { margin-left: 0.4rem; }
+.needsyou .example { font-size: 0.85rem; overflow-wrap: anywhere; }
+
+/* ---- Filter chips ---------------------------------------------------- */
+
+.chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 1rem 0 0.8rem; }
+.chip {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 0.4rem;
+	padding: 0.25rem 0.6rem;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--card);
+	color: var(--ink);
+	text-decoration: none;
+	font-size: 0.9rem;
+}
+.chip:hover { border-color: var(--muted); }
+.chip.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.chip .n { font-variant-numeric: tabular-nums; color: var(--muted); }
+.chip.on .n { color: var(--accent); }
+
+.search { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0 0 1rem; }
+.search input[type=search] {
+	padding: 0.3rem 0.5rem;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--card);
+	color: var(--ink);
+	min-width: 16rem;
+}
+.search .on { font-weight: 600; }
+
+/* ---- The library table ----------------------------------------------- */
+/* One line per file. The reason is clamped rather than wrapped, with the
+   whole of it on hover and on the file page -- which is what keeps a hundred
+   rows a hundred lines.  */
+
+.files .path a { text-decoration: none; }
+.files .path a:hover { text-decoration: underline; }
+.files .reason {
+	max-width: 42ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--muted);
+}
+.files .state { white-space: nowrap; }
+.sentinel td { text-align: center; padding: 0.8rem; }
+.cleared { color: var(--accent); }
+
+/* ---- The floor histogram --------------------------------------------- */
+
+.histogram .histbar { width: 45%; min-width: 140px; }
+.histogram .histbar span {
+	display: block;
+	height: 10px;
+	border-radius: 5px;
+	background: var(--busy);
+	min-width: 2px;
+}
+.histogram tr.on { background: var(--card); }
+.histogram tr.on .histbar span { background: var(--accent); }
+
+/* ---- The file page --------------------------------------------------- */
+
+.reasonfull { max-width: 80ch; }
+.paths span { display: inline-block; margin-right: 1rem; }

@@ -141,7 +141,7 @@ type Decision struct {
 	Reason      string
 	SourceKbps  int
 	TargetKbps  int
-	Notes       []string
+	Notes       []decide.Note
 }
 
 // Plan rebuilds as much of a decide.Plan as the cache holds, for reporting a

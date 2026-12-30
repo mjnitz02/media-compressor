@@ -20,7 +20,10 @@
       </td>
     </tr>
     {{end}}
-    {{range .Notes}}<tr class="detail note"><td colspan="7">{{.}}</td></tr>{{end}}
+    {{/* Info notes only where AllNotes asks for them, which is the file
+         page. On History the commonest one would add a line to a large
+         share of anime jobs and say nothing worth reading. */}}
+    {{range .Notes}}{{if or $.AllNotes (ne .Level "info")}}<tr class="detail"><td colspan="7">{{template "note" .}}</td></tr>{{end}}{{end}}
   {{end}}
   </tbody>
 </table>

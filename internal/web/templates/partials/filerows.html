@@ -1,0 +1,37 @@
+{{/* The library table's body, and the whole of its pagination.
+
+     One row per file: basename, with the full path on hover, and the reason
+     clamped to a single line. No detail sub-rows -- the first version emitted
+     an extra <tr> per error and per note, so one job could occupy four lines
+     and a "250 row" page was not 250 lines. The detail lives on the file
+     page, which is what lets this stay one line per file.
+
+     The sentinel at the foot replaces itself with the next batch plus a fresh
+     sentinel, so the cursor never appears in this template at all. It is a
+     button and not a "revealed" trigger on purpose: scrolling should not be
+     able to pull nine thousand rows into the page by accident. */}}
+{{define "filerows"}}
+{{range .Files}}
+<tr>
+  <td class="path"><a href="/file?path={{.Path}}" title="{{.Path}}">{{shortName .Path}}</a></td>
+  <td>{{action .Decision.Action}}</td>
+  <td class="num">{{bytes .Size}}</td>
+  <td class="muted num">{{if .Decision.SourceKbps}}{{kbps .Decision.SourceKbps}}{{if .Decision.TargetKbps}} &rarr; {{kbps .Decision.TargetKbps}}{{end}}{{else}}--{{end}}</td>
+  <td class="reason" title="{{.Decision.Reason}}">{{if .Decision.Reason}}{{.Decision.Reason}}{{else}}<span class="muted">not decided yet</span>{{end}}</td>
+  <td class="state">
+    {{if .Failures}}<span class="pill bad">failed {{.Failures}}x</span>
+    {{else if .Waiting}}<span class="muted" title="{{.Waiting}}">settling</span>
+    {{else}}<span class="pill ok">ready</span>{{end}}
+  </td>
+</tr>
+{{end}}
+{{if .More}}
+<tr class="sentinel">
+  <td colspan="{{.Columns}}">
+    <button hx-get="{{.NextHref}}" hx-target="closest tr" hx-swap="outerHTML" class="quiet">
+      Show the next {{.Batch}}
+    </button>
+  </td>
+</tr>
+{{end}}
+{{end}}

@@ -2,7 +2,7 @@
 # Dependabot version updates.
 # https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
 #
-# The aim is one pull request a week that nobody has to touch: the two
+# The aim is one pull request a week that nobody has to touch: the three
 # ecosystems below share a multi-ecosystem group, so their updates arrive
 # together, and dependabot-automerge.yml merges that PR once the required
 # checks pass. release-on-merge.yml then publishes a new version.
@@ -53,6 +53,20 @@ updates:
       default-days: 7
     groups:
       github-actions-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  # Tooling only: Task and prek, pinned in uv.lock (see pyproject.toml).
+  # golangci-lint and gitleaks are pinned in scripts/tools.sh, which Dependabot
+  # can't read; bump those by hand.
+  - package-ecosystem: uv
+    directory: /
+    patterns: ['*']
+    multi-ecosystem-group: dependencies
+    cooldown:
+      default-days: 7
+    groups:
+      uv-security:
         applies-to: security-updates
         patterns: ['*']
 

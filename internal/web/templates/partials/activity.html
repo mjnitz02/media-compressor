@@ -61,6 +61,12 @@
 </section>
 {{end}}
 
+{{/* Two shapes of the same answer: a table row cannot be swapped into the
+     file page, and a paragraph cannot be swapped into a table. */}}
 {{define "retried"}}
 <tr class="cleared"><td colspan="6">{{base .}} will be tried again on the next pass.</td></tr>
+{{end}}
+
+{{define "retried-line"}}
+<p class="cleared">The backoff is cleared. {{base .}} goes through the same checks as any other file on the next pass.</p>
 {{end}}

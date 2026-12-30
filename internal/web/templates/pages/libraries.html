@@ -1,0 +1,37 @@
+{{define "main"}}
+<p class="lede">Profiles are the work and libraries are where: a library is a name, a profile and some paths, so adding a folder is one line of YAML. Which library a file belongs to is worked out from the path it was found at — it is configuration, and it is never cached in the database.</p>
+
+{{if .Estate.Total}}
+{{template "barlegend" .EstateBar}}
+{{end}}
+
+{{if .Libraries}}
+<table class="libraries">
+  <thead><tr><th>Library</th><th>Shape</th><th>Last finished</th><th class="num">Reclaimed</th></tr></thead>
+  <tbody>
+  {{range .Libraries}}{{template "libraryrow" .}}{{end}}
+  </tbody>
+</table>
+
+<h2>What each one asks for</h2>
+<table>
+  <thead><tr><th>Library</th><th>Profile</th><th>Container</th><th>Paths</th></tr></thead>
+  <tbody>
+  {{range .Libraries}}
+    <tr>
+      <td><a href="{{.Href}}">{{.Name}}</a></td>
+      <td>{{.Profile}}</td>
+      <td>{{.Container}}</td>
+      <td class="paths">{{range .Paths}}<div>{{.}}</div>{{end}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="empty">No libraries are configured. A library is a name, a profile and one or more paths; see <code>config.example.yaml</code>.</p>
+{{end}}
+
+{{if .Unattributed}}
+<p class="muted">{{.Unattributed}} rows in the database are under no configured library path. That happens when a path is taken out of the YAML: the scanner stops visiting those files, so nothing sweeps the rows away either. They affect nothing except the totals above.</p>
+{{end}}
+{{end}}

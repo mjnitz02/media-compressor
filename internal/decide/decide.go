@@ -104,10 +104,9 @@ type Plan struct {
 	Drops   []Drop
 	Changes []Change
 
-	// Notes record a safety rule overriding the profile. They are meant to be
-	// read: a note means the config asked for something this tool declined to
-	// do to the file.
-	Notes []string
+	// Notes are things worth recording about the decision that did not stop
+	// it. Each carries its own level; see NoteLevel. Most are info.
+	Notes []Note
 
 	// InputArgs go before -i, OutputArgs after it. Neither contains the input
 	// or output path: the caller supplies those, so that nothing in this
@@ -278,10 +277,13 @@ func buildAudio(r *probe.Result, p Profile, constraints Container, plan *Plan) a
 	// all before acting on any of them.
 	trustTags := tagsAreCredible(streams, p.Audio.PrimaryLanguages)
 	if !trustTags {
-		plan.Notes = append(plan.Notes, fmt.Sprintf(
+		// Info, not a warning: this is the tag-credibility rule working as
+		// designed, and on the anime library it fires on a large fraction of
+		// files.
+		plan.Notes = append(plan.Notes, Note{Level: NoteInfo, Code: NoteTagsUntrusted, Text: fmt.Sprintf(
 			"kept every audio track: no track is in %s, so the language tags on "+
 				"this file are not trustworthy enough to prune on",
-			strings.Join(p.Audio.PrimaryLanguages, "/")))
+			strings.Join(p.Audio.PrimaryLanguages, "/"))})
 	}
 
 	// Work out what would be dropped before dropping any of it, so that the
@@ -319,10 +321,12 @@ func buildAudio(r *probe.Result, p Profile, constraints Container, plan *Plan) a
 	// asked for is still infinitely better than silence, so the keep-list
 	// yields.
 	if keeper, ok := lastAudioTrackGuard(streams, reasons); ok {
-		plan.Notes = append(plan.Notes, fmt.Sprintf(
+		// Notable: the configuration asked for something this tool refused
+		// to do to this specific file.
+		plan.Notes = append(plan.Notes, Note{Level: NoteNotable, Code: NoteLastTrackKept, Text: fmt.Sprintf(
 			"kept audio track %d (%s, language %q) even though it matches no keep rule: "+
 				"dropping it would leave the file with no audio",
-			keeper, streams[keeper].CodecName, streams[keeper].Language()))
+			keeper, streams[keeper].CodecName, streams[keeper].Language())})
 		reasons[keeper] = nil
 	}
 
