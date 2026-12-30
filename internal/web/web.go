@@ -72,7 +72,16 @@ type Server struct {
 // pageNames are the templates under templates/pages. Each is parsed together
 // with the layout into its own template set, because they all define "main"
 // and one set could not hold two of those.
-var pageNames = []string{"overview", "queue", "skipped", "notes", "blocked", "history"}
+var pageNames = []string{
+	// The three levels of the UI: what is happening, how each library is
+	// doing, and everything about one file.
+	"now", "libraries", "library", "file", "history",
+
+	// The pages the library view replaces. They still work and still answer
+	// their question estate-wide, but nothing links to them from the nav any
+	// more; they go once the chips have proved they cover the same ground.
+	"queue", "skipped", "notes", "blocked",
+}
 
 // New builds the server, parsing every template up front so that a broken one
 // is a startup failure rather than a 500 six months from now.
@@ -106,7 +115,11 @@ func New(o Options) (*Server, error) {
 	}
 
 	s.mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
-	s.mux.HandleFunc("GET /{$}", s.handle(s.overview))
+	s.mux.HandleFunc("GET /{$}", s.handle(s.nowView))
+	s.mux.HandleFunc("GET /libraries", s.handle(s.libraries))
+	s.mux.HandleFunc("GET /library/{name}", s.handle(s.library))
+	s.mux.HandleFunc("GET /file", s.handle(s.fileView))
+	s.mux.HandleFunc("GET /partials/files", s.handle(s.filesFragment))
 	s.mux.HandleFunc("GET /queue", s.handle(s.queue))
 	s.mux.HandleFunc("GET /skipped", s.handle(s.skipped))
 	s.mux.HandleFunc("GET /notes", s.handle(s.notes))

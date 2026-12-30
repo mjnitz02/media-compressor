@@ -169,8 +169,12 @@ func TestEveryPageRenders(t *testing.T) {
 	s := newServer(t, db, &fakeEngine{accept: true})
 
 	for _, tc := range []struct{ path, want, why string }{
-		{"/", "files seen", "the overview leads with what it has looked at"},
-		{"/", "Finished.mkv", "recent work is on the overview"},
+		{"/", "By library", "Now breaks the estate down by library"},
+		{"/libraries", "movies", "the configured library is named"},
+		{"/library/movies", "needs work", "the library page leads with its chips"},
+		{"/library/movies", "Needs An Encode.mkv", "the default chip lists what needs work"},
+		{"/file?path=/mnt/media/movies/Under+The+Floor.mkv", "below floor 3000 kbps",
+			"the file page quotes the reason verbatim"},
 		{"/queue", "Needs An Encode.mkv", "the outstanding file is listed"},
 		{"/queue", "8412 kbps", "the queue shows the bitrate arithmetic"},
 		{"/skipped", "below floor 3000 kbps", "the reason is quoted verbatim"},
@@ -185,23 +189,172 @@ func TestEveryPageRenders(t *testing.T) {
 	}
 }
 
-// The overview must not lead with a file the queue page would call ready but
-// is actually the recent job list; this pins that the two tables are distinct.
-func TestOverviewCountsWhatWasDecided(t *testing.T) {
+// Now answers "what is happening, and does anything need me", and nothing
+// else. The four tables that used to be here each moved to the level they
+// belong at, and this pins that they have gone -- a landing page with four
+// tables on it is a table of tables.
+func TestNowShowsTheEstateAndNotFourTables(t *testing.T) {
 	db := newStore(t)
 	populate(t, db)
 	body := get(t, newServer(t, db, nil), "/").Body.String()
 
-	mustContain(t, body, "encodes declined on the floor", "the floor count is the number worth watching")
-	mustContain(t, body, "leave alone", "the decision groups are broken out")
-	mustContain(t, body, "4.0 GiB", "what it has actually saved is on the front page")
+	mustContain(t, body, "4.0 GiB", "what it has actually reclaimed is on the front page")
+	mustContain(t, body, "5 files", "the estate total is stated")
+	mustContain(t, body, "/library/movies", "each library links to its own page")
+
+	for _, gone := range []struct{ text, was string }{
+		{"Container", "the config dump"},
+		{"What it decided", "the decision rollup"},
+		{"Recent work", "the recent-jobs table"},
+		{"Recent passes", "the recent-passes table"},
+	} {
+		if strings.Contains(body, gone.text) {
+			t.Errorf("%s is still on the landing page", gone.was)
+		}
+	}
+}
+
+// The needs-you line carries only genuinely actionable things, and is absent
+// when there are none. A conservative decision is not actionable however many
+// files it covers; a failed encode is, because the source may be damaged.
+func TestNowAsksForAttentionOnlyWhenSomethingIsWrong(t *testing.T) {
+	db := newStore(t)
+	populate(t, db)
+	mustContain(t, get(t, newServer(t, db, nil), "/").Body.String(),
+		"the source may be damaged", "the one failed file is surfaced")
+
+	clean := newStore(t)
+	ctx := context.Background()
+	mtime := now.Add(-72 * time.Hour)
+	path := "/mnt/media/movies/Fine.mkv"
+	if _, err := clean.Observe(ctx, []store.Sighting{{Path: path, Size: 1 << 30, ModTime: mtime}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := clean.RecordDecision(ctx, path, 1<<30, mtime, store.Decision{
+		Fingerprint: "x", DecidedAt: now,
+		Action: decide.ActionNone, Video: decide.VideoCopy}); err != nil {
+		t.Fatal(err)
+	}
+	if body := get(t, newServer(t, clean, nil), "/").Body.String(); strings.Contains(body, "needsyou") {
+		t.Error("with nothing wrong the page still asked for attention")
+	}
+}
+
+// The chips default to needs-work, which is the whole scale fix: the
+// thousands-of-rows buckets are one click away and are never rendered by
+// accident.
+func TestTheLibraryPageDefaultsToWhatNeedsWork(t *testing.T) {
+	db := newStore(t)
+	populate(t, db)
+	s := newServer(t, db, nil)
+
+	body := get(t, s, "/library/movies").Body.String()
+	mustContain(t, body, "Needs An Encode.mkv", "the needs-work file is listed by default")
+	for _, elsewhere := range []string{"Already HEVC.mkv", "Under The Floor.mkv"} {
+		if strings.Contains(body, elsewhere) {
+			t.Errorf("the default view listed %s, which does not need work", elsewhere)
+		}
+	}
+
+	alone := get(t, s, "/library/movies?state=left-alone").Body.String()
+	mustContain(t, alone, "Already HEVC.mkv", "the left-alone chip lists the left-alone file")
+	if strings.Contains(alone, "Needs An Encode.mkv") {
+		t.Error("the left-alone chip listed a file that needs work")
+	}
+}
+
+// The chip counts are exact and come from the aggregate; the rows are paged.
+// That combination is what lets the page name a number it is not rendering.
+func TestChipCountsComeFromTheAggregateNotTheRows(t *testing.T) {
+	db := newStore(t)
+	populate(t, db)
+	body := get(t, newServer(t, db, nil), "/library/movies?state=declined").Body.String()
+
+	mustContain(t, body, "declined on the floor", "the chip is labelled")
+	mustContain(t, body, "Under The Floor.mkv", "the declined file is listed")
+	mustContain(t, body, "How far under the floor", "the histogram is the answer, not a list")
+	mustContain(t, body, "1250–1500 kbps", "the declined file is banded by its target bitrate")
+}
+
+// A library name that is not configured is a 404, not a page about some other
+// library's files.
+func TestAnUnknownLibraryIsNotFound(t *testing.T) {
+	db := newStore(t)
+	populate(t, db)
+	s := newServer(t, db, nil)
+
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/library/not-a-library", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("want 404 for an unconfigured library, got %d", rec.Code)
+	}
+}
+
+// The file page is the view that did not exist before: everything about one
+// path, in one place, instead of spread over four pages.
+func TestTheFilePageGathersEverythingAboutOnePath(t *testing.T) {
+	db := newStore(t)
+	populate(t, db)
+	s := newServer(t, db, nil)
+
+	body := get(t, s, "/file?path=%2Fmnt%2Fmedia%2Fmovies%2FBroken.mkv").Body.String()
+	mustContain(t, body, "larger than the source", "the failure and its verbatim error are here")
+	mustContain(t, body, "Try again", "the retry button is on the file page")
+	mustContain(t, body, "movies", "the file says which library it belongs to")
+
+	// A path the store has forgotten is the normal state after a successful
+	// replace, and its job history is all that is left of it.
+	gone := get(t, s, "/file?path=%2Fmnt%2Fmedia%2Fmovies%2FFinished.mkv").Body.String()
+	mustContain(t, gone, "knows nothing about this path", "a forgotten path says so")
+	mustContain(t, gone, "Finished.mkv", "its job history survives")
+
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/file", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("want 400 with no path, got %d", rec.Code)
+	}
+}
+
+// Paging is a sentinel row that replaces itself with the next batch and a
+// fresh sentinel. This pins that the fragment is table rows and nothing else,
+// because anything wrapping them would not swap into a tbody.
+func TestTheSentinelFragmentIsTableRowsOnly(t *testing.T) {
+	db := newStore(t)
+	populate(t, db)
+	body := get(t, newServer(t, db, nil),
+		"/partials/files?library=movies&state=all").Body.String()
+
+	if strings.Contains(body, "<table") || strings.Contains(body, "<html") {
+		t.Error("the row fragment is wrapped in markup that cannot swap into a tbody")
+	}
+	mustContain(t, body, "<tr>", "the fragment is rows")
+}
+
+// All of the table's state lives in the URL, so the page is bookmarkable and
+// the back button works.
+func TestTheTableStateIsInTheURL(t *testing.T) {
+	db := newStore(t)
+	populate(t, db)
+	body := get(t, newServer(t, db, nil), "/library/movies?state=all&sort=size").Body.String()
+
+	mustContain(t, body, "state=all", "the chip links carry the current state")
+	mustContain(t, body, "sort=size", "the order is in the links too")
+
+	// Biggest first: the 5 GiB file must precede the 1 GiB one.
+	big := strings.Index(body, "Only One Audio Track.mkv")
+	small := strings.Index(body, "Already HEVC.mkv")
+	if big < 0 || small < 0 || big > small {
+		t.Errorf("sort=size did not put the biggest file first (%d vs %d)", big, small)
+	}
 }
 
 // Every page must work against a database nothing has been written to yet,
 // because that is what the operator sees first.
 func TestPagesSurviveAnEmptyDatabase(t *testing.T) {
 	s := newServer(t, newStore(t), nil)
-	for _, path := range []string{"/", "/queue", "/skipped", "/notes", "/blocked", "/history"} {
+	for _, path := range []string{"/", "/libraries", "/library/movies", "/history",
+		"/file?path=%2Fmnt%2Fmedia%2Fmovies%2FNothing.mkv",
+		"/queue", "/skipped", "/notes", "/blocked"} {
 		body := get(t, s, path).Body.String()
 		if strings.Contains(body, "<no value>") {
 			t.Errorf("%s rendered a missing value", path)

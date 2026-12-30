@@ -1,0 +1,34 @@
+{{/* The estate, or one library, as a single stacked bar.
+
+     This is what replaces 35,000 rows of "nothing needed doing". The
+     segments are store.LibraryStats' disjoint six, so the bar is exactly as
+     wide as the library is; a test pins that they add up. */}}
+{{define "bar"}}
+{{if .}}<div class="bar">{{range .}}<span class="{{.Class}}" style="{{width .Pct}}" title="{{.Count}} {{.Label}}"></span>{{end}}</div>{{end}}
+{{end}}
+
+{{define "barlegend"}}
+{{template "bar" .}}
+{{if .}}
+<ul class="legend">
+  {{range .}}<li><span class="swatch {{.Class}}"></span>{{.Count}} {{.Label}}</li>{{end}}
+</ul>
+{{end}}
+{{end}}
+
+{{/* One library's row on the Now page: name, its own small bar, and what the
+     last pass over it achieved. */}}
+{{define "libraryrow"}}
+<tr>
+  <td><a href="{{.Href}}">{{.Name}}</a><div class="muted">{{.Stats.Total}} files · {{bytes .Stats.Bytes}}</div></td>
+  <td class="barcell">
+    {{template "bar" .Bar}}
+    <div class="muted barnote">
+      {{if .Stats.NeedsWork}}{{.Stats.NeedsWork}} need work{{else}}nothing outstanding{{end}}
+      {{if .Stats.Failed}}· <span class="bad">{{.Stats.Failed}} failed</span>{{end}}
+    </div>
+  </td>
+  <td class="muted">{{if .Work.LastFinished}}{{ago .Work.LastFinished $.Now}}{{else}}never{{end}}</td>
+  <td class="num">{{if .Work.BytesSaved}}{{bytes .Work.BytesSaved}}{{else}}--{{end}}</td>
+</tr>
+{{end}}

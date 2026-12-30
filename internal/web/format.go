@@ -31,6 +31,8 @@ var funcs = template.FuncMap{
 	"firstLine":   firstLine,
 	"saved":       savedLabel,
 	"since":       since,
+	"shortName":   shortName,
+	"width":       width,
 	"mul":         func(f, n float64) float64 { return f * n },
 
 	// actionCount exists because ByAction is keyed by decide.Action, and a
@@ -128,6 +130,28 @@ func firstLine(s string) string {
 		return line[:159] + "…"
 	}
 	return line
+}
+
+// width is a stacked-bar segment's width.
+//
+// It returns template.CSS rather than a number because html/template
+// sanitises style attributes, and a percentage assembled around an
+// interpolated float is exactly the shape its CSS filter rejects -- which
+// fails as a silently zero-width segment rather than as an error. The value
+// is a percentage this package computed, so declaring it trusted is honest.
+func width(pct float64) template.CSS {
+	return template.CSS(fmt.Sprintf("width:%.4f%%", pct))
+}
+
+// shortName is a filename for a page title or a table cell: the basename,
+// shortened in the middle rather than the end, because the part that
+// distinguishes two release-named files is usually the tail.
+func shortName(path string) string {
+	name := filepath.Base(path)
+	if len(name) <= 70 {
+		return name
+	}
+	return name[:40] + "…" + name[len(name)-25:]
 }
 
 // savedLabel reads as a reduction rather than as a number to subtract in your

@@ -14,7 +14,7 @@ import (
 // schemaVersion is bumped whenever schema below changes. It is stored in
 // SQLite's own PRAGMA user_version, so no table of our own is needed to know
 // how old a database is.
-const schemaVersion = 1
+const schemaVersion = 2
 
 const schema = `
 CREATE TABLE files (
@@ -41,7 +41,6 @@ CREATE TABLE files (
 	failed_at       INTEGER NOT NULL DEFAULT 0,
 	retry_after     INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX files_action    ON files(action);
 CREATE INDEX files_last_seen ON files(last_seen);
 
 CREATE TABLE jobs (
@@ -65,11 +64,23 @@ CREATE INDEX jobs_started ON jobs(started_at DESC);
 CREATE INDEX jobs_path    ON jobs(path);
 `
 
+// schema2 serves the decision rollup and the library filter chips.
+//
+// It replaces the original index on files(action) alone, which this one
+// covers on its leading column. A redundant index is not free here: a scan
+// writes 40,000 rows in one transaction and maintains every index on the way
+// through, so the one that is never the better choice is worth dropping.
+const schema2 = `
+DROP INDEX IF EXISTS files_action;
+CREATE INDEX files_action_video ON files(action, video);
+`
+
 // migrate brings an empty or older database up to schemaVersion.
 //
-// There is exactly one version so far, so this is deliberately the simplest
-// thing that will still work when there are three: read user_version, apply
-// the steps above it in order, write it back.
+// Deliberately the simplest thing that will still work when there are ten:
+// read user_version, apply the steps above it in order, write it back. Each
+// step is additive and runs inside the one transaction, so a failure halfway
+// leaves the database at the version it started at.
 func (s *Store) migrate() error {
 	var have int
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&have); err != nil {
@@ -92,6 +103,11 @@ func (s *Store) migrate() error {
 	if have < 1 {
 		if _, err := tx.Exec(schema); err != nil {
 			return fmt.Errorf("creating schema: %w", err)
+		}
+	}
+	if have < 2 {
+		if _, err := tx.Exec(schema2); err != nil {
+			return fmt.Errorf("creating schema 2: %w", err)
 		}
 	}
 	// PRAGMA does not take a bind parameter.

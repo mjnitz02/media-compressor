@@ -1,0 +1,67 @@
+{{define "main"}}
+{{/* Everything known about one path, in one place. Before this page existed,
+     a file's decision, its notes, its settle state, its failures and the jobs
+     that had touched it were spread over four pages and joinable only by
+     eye. */}}
+<p class="paths muted"><span>{{.Path}}</span>
+  {{if .Library}}· library <a href="/library/{{.Library}}">{{.Library}}</a>{{end}}
+</p>
+
+{{if .Found}}{{with .File}}
+<section class="tiles">
+  <div class="tile"><span class="n">{{action .Decision.Action}}</span><span class="l">what it would do</span></div>
+  <div class="tile"><span class="n">{{bytes .Size}}</span><span class="l">on disk</span></div>
+  <div class="tile"><span class="n">{{if .Decision.SourceKbps}}{{kbps .Decision.SourceKbps}}{{else}}--{{end}}</span><span class="l">source bitrate</span></div>
+  <div class="tile"><span class="n">{{if .Decision.TargetKbps}}{{kbps .Decision.TargetKbps}}{{else}}--{{end}}</span><span class="l">target bitrate</span></div>
+</section>
+
+<h2>The decision</h2>
+<p class="reasonfull">{{if .Decision.Reason}}{{.Decision.Reason}}{{else}}<span class="muted">This file has not been decided about yet.</span>{{end}}</p>
+<p class="muted">
+  {{video .Decision.Video}}
+  {{if .Decision.Profile}}· profile {{.Decision.Profile}}{{end}}
+  {{if .Decision.DecidedAt}}· decided {{ago .Decision.DecidedAt $.Now}}{{end}}
+</p>
+
+{{if .Decision.Notes}}
+<h2>Notes</h2>
+<p class="lede">A note records that a safety rule overrode the configuration, or that standard processing came out conservative and why. Most are the second kind and want no action.</p>
+{{range .Decision.Notes}}<div class="note">{{.}}</div>{{end}}
+{{end}}
+
+<h2>Is it eligible</h2>
+{{if .Waiting}}
+<p>{{.Waiting}}</p>
+{{else}}
+<p>Ready. It has settled: old enough by its mtime, and seen unchanged by a later scan.</p>
+{{end}}
+<p class="muted">
+  first seen {{ago .FirstSeen $.Now}} · last seen {{ago .LastSeen $.Now}} ·
+  {{.Sightings}} sightings · unchanged since {{clock .UnchangedSince}} ·
+  modified {{clock .ModTime}}
+</p>
+
+{{if .Failures}}
+<h2>Failures</h2>
+<p id="retry">
+  {{.Failures}} failed {{if eq .Failures 1}}attempt{{else}}attempts{{end}}, the last {{ago .FailedAt $.Now}}.
+  {{if .RetryAfter}}Next attempt {{until .RetryAfter $.Now}}.{{else}}It will not be retried on its own.{{end}}
+</p>
+<pre class="bad">{{.LastError}}</pre>
+<form hx-post="/retry" hx-target="#retry" hx-swap="outerHTML">
+  <input type="hidden" name="path" value="{{.Path}}">
+  <input type="hidden" name="as" value="line">
+  <button type="submit" class="quiet">Try again on the next pass</button>
+</form>
+{{end}}
+{{end}}{{else}}
+<p class="empty">The database knows nothing about this path. That is the normal state after a successful replace: the row is dropped, because every cached answer was about bytes that no longer exist. Any work it has been through is below.</p>
+{{end}}
+
+<h2>Every job that has touched it</h2>
+{{if .Jobs}}
+{{template "jobtable" .}}
+{{else}}
+<p class="empty">No work has been carried out on this file.</p>
+{{end}}
+{{end}}
