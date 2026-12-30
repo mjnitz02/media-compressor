@@ -72,15 +72,14 @@ type Server struct {
 // pageNames are the templates under templates/pages. Each is parsed together
 // with the layout into its own template set, because they all define "main"
 // and one set could not hold two of those.
+//
+// The first version also had Outstanding, Decisions, Notes and Held back:
+// the same noun, a file, sliced by decision state across every library at
+// once. Each is a filter chip on the library page now.
 var pageNames = []string{
 	// The three levels of the UI: what is happening, how each library is
 	// doing, and everything about one file.
 	"now", "libraries", "library", "file", "history",
-
-	// The pages the library view replaces. They still work and still answer
-	// their question estate-wide, but nothing links to them from the nav any
-	// more; they go once the chips have proved they cover the same ground.
-	"queue", "skipped", "notes", "blocked",
 }
 
 // New builds the server, parsing every template up front so that a broken one
@@ -120,10 +119,6 @@ func New(o Options) (*Server, error) {
 	s.mux.HandleFunc("GET /library/{name}", s.handle(s.library))
 	s.mux.HandleFunc("GET /file", s.handle(s.fileView))
 	s.mux.HandleFunc("GET /partials/files", s.handle(s.filesFragment))
-	s.mux.HandleFunc("GET /queue", s.handle(s.queue))
-	s.mux.HandleFunc("GET /skipped", s.handle(s.skipped))
-	s.mux.HandleFunc("GET /notes", s.handle(s.notes))
-	s.mux.HandleFunc("GET /blocked", s.handle(s.blocked))
 	s.mux.HandleFunc("GET /history", s.handle(s.history))
 	s.mux.HandleFunc("GET /partials/activity", s.handle(s.activityFragment))
 	s.mux.HandleFunc("POST /pass", s.handle(s.startPass))

@@ -2,17 +2,13 @@ package web
 
 import (
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/mjnitz02/media-compressor/internal/daemon"
-	"github.com/mjnitz02/media-compressor/internal/decide"
+	"github.com/mjnitz02/media-compressor/internal/encode"
 	"github.com/mjnitz02/media-compressor/internal/store"
 )
-
-// listLimit is how many rows the older listing pages show. The library view
-// has no such wall -- it pages with a keyset cursor -- and these pages are on
-// their way out, so this stays only as long as they do.
-const listLimit = 250
 
 // page is what every template can rely on being there: the clock, and
 // whatever the loop is doing.
@@ -79,6 +75,27 @@ type needsYou struct {
 	Text  string
 	Href  string
 	Count int
+
+	// Detail is a verbatim example under the line, for a warning grouped
+	// from many notes: the grouping says how many, the example says what.
+	Detail string
+}
+
+// warningWindow is how far back the Now page looks for warnings. The jobs
+// table keeps everything forever, so without a window a PUID that was wrong
+// for one afternoon would sit on the front page for good. A week is long
+// enough that a weekly glance still catches it, and short enough that fixing
+// the cause visibly clears it.
+const warningWindow = 7 * 24 * time.Hour
+
+// warningAdvice says where to look for the warning codes whose usual cause is
+// known. It never replaces the note: the verbatim text of the newest one is
+// shown under it as the detail.
+var warningAdvice = map[string]string{
+	encode.NoteOwnerChown: "could not be given their original owner. If that is most " +
+		"replacements, PUID/PGID do not match the account that owns the library; if it " +
+		"is a few, those files were owned by somebody unexpected.",
+	encode.NoteOwnerMode: "could not be given their original permissions.",
 }
 
 type nowPage struct {
@@ -122,11 +139,46 @@ func (s *Server) nowView(w http.ResponseWriter, r *http.Request) error {
 	// Only genuinely actionable things belong here. A failed encode means the
 	// source may be damaged and wants looking at; a conservative decision
 	// does not, however many files it covers.
-	if estate.Failed > 0 {
+	//
+	// One line per library, each landing on that library's failed chip,
+	// because that is a page that lists exactly those files. Failures under
+	// no configured library -- a path since taken out of the YAML -- get a
+	// line of their own so the total still adds up, with nowhere to link.
+	attributed := 0
+	for _, l := range libs {
+		if l.Stats.Failed == 0 {
+			continue
+		}
+		attributed += l.Stats.Failed
 		p.NeedsYou = append(p.NeedsYou, needsYou{
-			Count: estate.Failed,
-			Text:  "failed and are being held back -- the source may be damaged",
-			Href:  "/blocked",
+			Count: l.Stats.Failed,
+			Text:  "in " + l.Name + " failed -- held back, the source may be damaged",
+			Href:  listing{Library: l.Name, Sort: store.SortPath}.withFilter(store.FilterFailed).pageHref(),
+		})
+	}
+	if orphans := estate.Failed - attributed; orphans > 0 {
+		p.NeedsYou = append(p.NeedsYou, needsYou{
+			Count: orphans,
+			Text:  "failed under a path that is no longer in any library -- held back",
+		})
+	}
+
+	// Warnings, one line per cause. A wrong PUID/PGID raises the same one on
+	// every replacement, and that is one problem with a count, not a list.
+	warnings, err := s.opts.Store.RecentWarnings(r.Context(), s.now().Add(-warningWindow))
+	if err != nil {
+		return err
+	}
+	for _, g := range warnings {
+		advice, ok := warningAdvice[g.Code]
+		if !ok {
+			advice = "raised a warning."
+		}
+		p.NeedsYou = append(p.NeedsYou, needsYou{
+			Count:  g.Files,
+			Text:   "replaced in the last week " + advice,
+			Detail: g.Example,
+			Href:   "/file?" + url.Values{"path": {g.ExamplePath}}.Encode(),
 		})
 	}
 	if estate.Total == 0 {
@@ -183,6 +235,12 @@ func (s *Server) filesFragment(w http.ResponseWriter, r *http.Request) error {
 
 type filePage struct {
 	page
+
+	// AllNotes shows info-level notes in the job table. The file page is
+	// where info belongs; the History page leaves it out, because the
+	// commonest info note rides along on a large share of anime jobs.
+	AllNotes bool
+
 	Path    string
 	Found   bool
 	File    fileRow
@@ -208,7 +266,7 @@ func (s *Server) fileView(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	p := filePage{page: base, Path: path, Library: s.libraryFor(path)}
+	p := filePage{page: base, AllNotes: true, Path: path, Library: s.libraryFor(path)}
 
 	f, ok, err := s.opts.Store.FileByPath(r.Context(), path)
 	if err != nil {
@@ -227,126 +285,10 @@ func (s *Server) fileView(w http.ResponseWriter, r *http.Request) error {
 	return s.render(w, "file", p)
 }
 
-type queuePage struct {
-	page
-	Files     []fileRow
-	Total     int
-	Truncated bool
-}
-
-func (s *Server) queue(w http.ResponseWriter, r *http.Request) error {
-	base, err := s.base(r, "", "Outstanding work")
-	if err != nil {
-		return err
-	}
-	total, err := s.opts.Store.PendingCount(r.Context())
-	if err != nil {
-		return err
-	}
-	files, err := s.opts.Store.PendingFiles(r.Context(), listLimit)
-	if err != nil {
-		return err
-	}
-	return s.render(w, "queue", queuePage{
-		page: base, Files: s.rows(files), Total: total, Truncated: total > len(files),
-	})
-}
-
-type skippedPage struct {
-	page
-	Groups    []store.DecisionGroup
-	Files     []fileRow
-	Action    string
-	Video     string
-	Selected  string
-	Truncated bool
-}
-
-// skipped is the decision rollup: the shape of the whole estate in six rows,
-// with the files of one bucket under it. It is not partitioned by library,
-// which is why it is being replaced by the chips on the library page.
-func (s *Server) skipped(w http.ResponseWriter, r *http.Request) error {
-	base, err := s.base(r, "", "Decisions")
-	if err != nil {
-		return err
-	}
-	groups, err := s.opts.Store.DecisionGroups(r.Context())
-	if err != nil {
-		return err
-	}
-
-	action := decide.Action(r.URL.Query().Get("action"))
-	video := decide.VideoDecision(r.URL.Query().Get("video"))
-	chosen := action != "" || video != ""
-	if !chosen {
-		// The default view is the one worth auditing: encodes this tool
-		// declined because the target bitrate came out under the floor. The
-		// stack this replaces declined 7,880 files that way.
-		video = decide.VideoSkippedFloor
-	}
-
-	files, err := s.opts.Store.FilesByDecision(r.Context(), action, video, listLimit)
-	if err != nil {
-		return err
-	}
-	if len(files) == 0 && !chosen {
-		// Nothing has been declined on the floor, which is a fine answer but
-		// a poor first screen. Show everything instead of an empty table
-		// nobody asked for.
-		action, video = "", ""
-		if files, err = s.opts.Store.FilesByDecision(r.Context(), "", "", listLimit); err != nil {
-			return err
-		}
-	}
-	return s.render(w, "skipped", skippedPage{
-		page: base, Groups: groups, Files: s.rows(files),
-		Action: string(action), Video: string(video),
-		Selected: describeBucket(action, video), Truncated: len(files) == listLimit,
-	})
-}
-
-type notesPage struct {
-	page
-	Files []fileRow
-	Jobs  []store.JobRecord
-}
-
-func (s *Server) notes(w http.ResponseWriter, r *http.Request) error {
-	base, err := s.base(r, "", "Safety notes")
-	if err != nil {
-		return err
-	}
-	files, err := s.opts.Store.FilesWithNotes(r.Context(), listLimit)
-	if err != nil {
-		return err
-	}
-	jobs, err := s.opts.Store.JobsWithNotes(r.Context(), 50)
-	if err != nil {
-		return err
-	}
-	return s.render(w, "notes", notesPage{page: base, Files: s.rows(files), Jobs: jobs})
-}
-
-type blockedPage struct {
-	page
-	Files []fileRow
-}
-
-func (s *Server) blocked(w http.ResponseWriter, r *http.Request) error {
-	base, err := s.base(r, "", "Held back")
-	if err != nil {
-		return err
-	}
-	files, err := s.opts.Store.BlockedFiles(r.Context(), listLimit)
-	if err != nil {
-		return err
-	}
-	return s.render(w, "blocked", blockedPage{page: base, Files: s.rows(files)})
-}
-
 type historyPage struct {
 	page
-	Jobs []store.JobRecord
+	AllNotes bool // always false here; see filePage
+	Jobs     []store.JobRecord
 }
 
 func (s *Server) history(w http.ResponseWriter, r *http.Request) error {
@@ -425,18 +367,4 @@ func (s *Server) retry(w http.ResponseWriter, r *http.Request) error {
 		return s.renderFragment(w, "retried-line", path)
 	}
 	return s.renderFragment(w, "retried", path)
-}
-
-// describeBucket names the selected group in the words the rest of the UI
-// uses, so the heading of the list matches the row that was clicked.
-func describeBucket(a decide.Action, v decide.VideoDecision) string {
-	switch {
-	case a != "" && v != "":
-		return actionLabel(a) + ", " + videoLabel(v)
-	case a != "":
-		return actionLabel(a)
-	case v != "":
-		return videoLabel(v)
-	}
-	return "every decided file"
 }

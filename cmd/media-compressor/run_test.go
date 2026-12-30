@@ -94,7 +94,12 @@ func TestReportSummarisesEveryKindOfOutcome(t *testing.T) {
 		Plan: decide.Plan{
 			Action: decide.ActionRemux,
 			Drops:  []decide.Drop{{Kind: "audio", TypeIdx: 1, Codec: "dts", Language: "fra", Reason: "language fra not in keep list"}},
-			Notes:  []string{"kept audio track 0 even though it matches no keep rule"},
+			Notes: []decide.Note{
+				{Level: decide.NoteNotable, Code: decide.NoteLastTrackKept,
+					Text: "kept audio track 0 even though it matches no keep rule"},
+				{Level: decide.NoteInfo, Code: decide.NoteTagsUntrusted,
+					Text: "kept every audio track: no track is in eng"},
+			},
 		},
 		Job: &encode.Job{SourcePath: "/mnt/media_video/movies/Wordy.mkv", FinalPath: "/mnt/media_video/movies/Wordy.mkv"},
 	})
@@ -131,7 +136,9 @@ func TestReportSummarisesEveryKindOfOutcome(t *testing.T) {
 		"9000 kbps -> hevc 6000 kbps",
 		"renames to Old.mkv",
 		"renames (1)",
-		"safety notes (1)",
+		"notable (1)",
+		// Info is counted by cause, not listed by file.
+		"     1  kept every audio track: no track is in eng",
 		"symlink",
 		"Invalid data found",
 	} {

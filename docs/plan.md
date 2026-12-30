@@ -962,27 +962,67 @@ Schema 2 adds `files(action, video)` and drops `files(action)`, which the
 composite covers on its leading column. A redundant index is not free when a
 scan writes 40,000 rows in one transaction.
 
+### Note levels, and the four old pages gone
+
+**Every note carries a level and a code, set where it is raised.** `decide.Note`
+is `{Level, Code, Text}`; the level is one of info, notable or warning, and the
+code names the cause (`audio.tags-untrusted`, `audio.last-track-kept`,
+`owner.chown`, `owner.mode`, `replace.hardlinks`). Nothing anywhere works a
+level out from the sentence afterwards. `decide` stays pure: building a struct
+is no more I/O than building a string was.
+
+Stored as `level\tcode\ttext` per line in the existing `notes` column. No
+migration, no new table, and SQL can test for a level without parsing:
+`instr(char(10) || notes, '\n<level>\t')`. A line with no tab predates levels
+and reads back as info with no code. That is right for nearly all of them, and
+guessing a level by matching the old sentence is the drift levels exist to
+prevent. Those lines age out as files are re-decided or replaced. (The design
+record said `code\ttext` with the level looked up from the code. Storing the
+level explicitly keeps it at the raise site and needs no lookup table.)
+
+The levels, and where each shows:
+
+- **info**: the untrusted-tags note and the hardlink note. Shown on the file
+  page and behind an *info notes* chip, and left out of the History table. On
+  the seeded 41,020-file database the anime library's info chip reads 4,400
+  of 11,000, which is the count that made the old Notes badge mean nothing.
+- **notable**: the last-audio-track guard. A *notable* chip on the library
+  page. The two chips split noted files by their highest level, so they are
+  disjoint and sum to the old single count.
+- **warning**: the two ownership notes. One line per code on Now, counting
+  distinct files over jobs started in the last week, with the newest note
+  quoted verbatim under it and a link to that file. On the seeded database,
+  with every one of 3,000 recent jobs carrying the ownership warning, it
+  draws as one line reading "3000 files replaced in the last week could not
+  be given their original owner", and the Now page took 80 ms.
+
+The week is a window rather than "ever" because the jobs table keeps
+everything, and a PUID that was wrong for one afternoon should not stay on the
+front page for good. Fixing the cause clears the line within the week.
+
+The `plan`/`run` report makes the same split: warnings and notable notes per
+file, info counted by cause with one example.
+
+**Ownership deduplication did not have to wait for reason codes.** The plan
+said it did, because it has the same shape as failure category C. But notes
+were already a separate channel from errors, and a note code is all the
+grouping needs. Failures still wait on their own codes.
+
+**`/queue`, `/skipped`, `/notes` and `/blocked` are deleted**, with the footer
+disclosure that linked them, `listLimit`, and the store queries only they used
+(`DecisionGroups`, `FilesByDecision`, `FilesWithNotes`, `JobsWithNotes`,
+`NoteCounts`, `PendingCount`, `PendingFiles`). `BlockedFiles` stays: the
+`status` command uses it. The failed line on Now used to point at `/blocked`.
+It is now one line per library, each linking to that library's failed chip.
+
 ### Still to do
 
-- **Reason codes** recorded where the error is raised — `ffmpeg.decode`,
-  `verify.duration`, `refused.symlink`, `env.device` — and never regex-matched
-  out of the message afterwards. Everything in the failure taxonomy waits on
-  this: it is what lets category C collapse to one line per cause, stops
-  category D being styled as a fault and retried three times to reach the
-  answer it had immediately, and makes a Failures page that is only A and B.
-  Until then the needs-you line says only "N files failed" and points at the
-  old held-back page.
-- **Note levels**, as `code\ttext` on the existing newline-joined strings: no
-  migration, no new table, and emitting a code from `decide` stays pure. The
-  highest-volume note in the system — "kept every audio track: no track is in
-  `eng`" — is **info**, not a warning. On the seeded anime library it fires on
-  4,330 of 11,000 files, which is what made the old Notes badge meaningless.
-- **Deleting the four pages the chips replace.** `/queue`, `/skipped`,
-  `/notes` and `/blocked` still work and are still correct; they are linked
-  from a footer disclosure instead of the nav, so they can be compared against
-  the chips before they go. `listLimit` goes with them.
-- Ownership warnings deduplicated by cause, which has the same shape as
-  failure category C and so waits on the same reason codes.
+- **Reason codes for failures**, recorded where the error is raised
+  (`ffmpeg.decode`, `verify.duration`, `refused.symlink`, `env.device`) and
+  never regex-matched out of the message afterwards. The rest of the failure
+  taxonomy waits on this: collapsing category C to one line per cause, not
+  styling category D as a fault or retrying it three times to reach the
+  answer it had immediately, and a Failures page that is only A and B.
 
 ## Deferred, deliberately
 

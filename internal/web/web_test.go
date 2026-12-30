@@ -84,7 +84,12 @@ func populate(t *testing.T, db *store.Store) {
 		{paths[2], 3 << 30, store.Decision{Action: decide.ActionEncode, Video: decide.VideoEncode,
 			SourceKbps: 8412, TargetKbps: 4206}},
 		{paths[4], 5 << 30, store.Decision{Action: decide.ActionRemux, Video: decide.VideoCopy,
-			Notes: []string{`kept audio track 0 (aac, language "chi") even though it matches no keep rule: dropping it would leave the file with no audio`}}},
+			Notes: []decide.Note{
+				{Level: decide.NoteInfo, Code: decide.NoteTagsUntrusted,
+					Text: "kept every audio track: no track is in eng/jpn"},
+				{Level: decide.NoteNotable, Code: decide.NoteLastTrackKept,
+					Text: `kept audio track 0 (aac, language "chi") even though it matches no keep rule: dropping it would leave the file with no audio`},
+			}}},
 	}
 	for _, d := range decisions {
 		d.d.Profile, d.d.Fingerprint, d.d.DecidedAt = "standard", "abc123", now
@@ -106,7 +111,12 @@ func populate(t *testing.T, db *store.Store) {
 	}
 	if err := db.FinishJob(ctx, done, store.JobFinish{FinishedAt: now.Add(-time.Hour),
 		Elapsed: 2 * time.Hour, SizeAfter: 6 << 30,
-		Notes: []string{"could not change the owner: not running as root"}}); err != nil {
+		Notes: []decide.Note{
+			{Level: decide.NoteWarning, Code: encode.NoteOwnerChown,
+				Text: "could not set owner 99:100 on the replacement: operation not permitted"},
+			{Level: decide.NoteInfo, Code: encode.NoteHardlinks,
+				Text: "the original had 2 hard links, so the old data stays on disk"},
+		}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -175,12 +185,9 @@ func TestEveryPageRenders(t *testing.T) {
 		{"/library/movies", "Needs An Encode.mkv", "the default chip lists what needs work"},
 		{"/file?path=/mnt/media/movies/Under+The+Floor.mkv", "below floor 3000 kbps",
 			"the file page quotes the reason verbatim"},
-		{"/queue", "Needs An Encode.mkv", "the outstanding file is listed"},
-		{"/queue", "8412 kbps", "the queue shows the bitrate arithmetic"},
-		{"/skipped", "below floor 3000 kbps", "the reason is quoted verbatim"},
-		{"/notes", "would leave the file with no audio", "the safety note is readable"},
-		{"/notes", "not running as root", "notes from work that was carried out are here too"},
-		{"/blocked", "larger than the source", "the failure is explained"},
+		{"/library/movies", "8412 kbps", "the table shows the bitrate arithmetic"},
+		{"/library/movies?state=notable", "Only One Audio Track.mkv", "the notable chip lists the noted file"},
+		{"/library/movies?state=failed", "Broken.mkv", "the failed chip lists the held-back file"},
 		{"/history", "Finished.mkv", "completed work is in the history"},
 		{"/history", "Invalid data found", "the ffmpeg tail is kept for failures"},
 	} {
@@ -237,6 +244,107 @@ func TestNowAsksForAttentionOnlyWhenSomethingIsWrong(t *testing.T) {
 	}
 	if body := get(t, newServer(t, clean, nil), "/").Body.String(); strings.Contains(body, "needsyou") {
 		t.Error("with nothing wrong the page still asked for attention")
+	}
+}
+
+// A failed file's line lands on its library's failed chip, which lists
+// exactly those files. It used to point at an estate-wide page that is gone.
+func TestAFailureLinksToItsLibrarysFailedChip(t *testing.T) {
+	db := newStore(t)
+	populate(t, db)
+	body := get(t, newServer(t, db, nil), "/").Body.String()
+
+	mustContain(t, body, "in movies failed", "the failure names its library")
+	mustContain(t, body, `href="/library/movies?state=failed"`, "and links to that library's failed chip")
+}
+
+// A wrong PUID/PGID raises the same warning on every replacement. That is one
+// line with a count and the newest example, never one row per file.
+func TestOwnershipWarningsAreOneLinePerCause(t *testing.T) {
+	db := newStore(t)
+	ctx := context.Background()
+	for i, name := range []string{"A.mkv", "B.mkv", "C.mkv"} {
+		path := "/mnt/media/movies/" + name
+		id, err := db.StartJob(ctx, store.JobStart{Path: path, Library: "movies",
+			StartedAt: now.Add(-time.Duration(3-i) * time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.FinishJob(ctx, id, store.JobFinish{FinishedAt: now, Notes: []decide.Note{{
+			Level: decide.NoteWarning, Code: encode.NoteOwnerChown,
+			Text: "could not set owner 99:100 on the replacement of " + name}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	body := get(t, newServer(t, db, nil), "/").Body.String()
+	mustContain(t, body, "<strong>3 files</strong> replaced in the last week could not be given their original owner",
+		"three warnings with one cause are one line with a count")
+	mustContain(t, body, "PUID/PGID", "the line says where to look")
+	mustContain(t, body, "replacement of C.mkv", "the newest note is quoted verbatim as the example")
+	if n := strings.Count(body, "could not set owner"); n != 1 {
+		t.Errorf("the warning text appears %d times; grouped, it should appear once", n)
+	}
+}
+
+// Fixing the cause has to make the line go away. The jobs table keeps
+// everything, so the window is what does that.
+func TestAWarningFromLastMonthIsNotOnTheFrontPage(t *testing.T) {
+	db := newStore(t)
+	ctx := context.Background()
+	id, err := db.StartJob(ctx, store.JobStart{Path: "/mnt/media/movies/Old.mkv",
+		Library: "movies", StartedAt: now.Add(-30 * 24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishJob(ctx, id, store.JobFinish{FinishedAt: now, Notes: []decide.Note{{
+		Level: decide.NoteWarning, Code: encode.NoteOwnerChown, Text: "could not set owner"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if body := get(t, newServer(t, db, nil), "/").Body.String(); strings.Contains(body, "original owner") {
+		t.Error("a month-old warning is still asking for attention")
+	}
+}
+
+// Info notes are the overwhelming majority and want no action. They belong on
+// the file page and behind a chip, and nowhere that is read proactively.
+func TestInfoNotesStayOutOfTheWay(t *testing.T) {
+	db := newStore(t)
+	populate(t, db)
+	s := newServer(t, db, nil)
+
+	// The file with a notable and an info note counts once, as notable.
+	lib := get(t, s, "/library/movies").Body.String()
+	mustContain(t, lib, "notable", "the notable chip is on the library page")
+	mustContain(t, lib, "info notes", "and so is the info chip")
+	if strings.Contains(get(t, s, "/library/movies?state=info").Body.String(), "Only One Audio Track.mkv") {
+		t.Error("a file with a notable note was listed under info as well")
+	}
+
+	file := get(t, s, "/file?path=%2Fmnt%2Fmedia%2Fmovies%2FOnly+One+Audio+Track.mkv").Body.String()
+	mustContain(t, file, `class="note info"`, "the file page shows the info note, marked as info")
+	mustContain(t, file, `class="note notable"`, "and the notable one, marked as notable")
+
+	// History shows the warning on a finished job but not the info note
+	// beside it; the file page for that job shows both.
+	history := get(t, s, "/history").Body.String()
+	mustContain(t, history, "could not set owner", "a warning on a job is shown in the history")
+	if strings.Contains(history, "hard links") {
+		t.Error("the history table showed an info note")
+	}
+	finished := get(t, s, "/file?path=%2Fmnt%2Fmedia%2Fmovies%2FFinished.mkv").Body.String()
+	mustContain(t, finished, "hard links", "the file page shows info notes on its jobs")
+}
+
+// The four estate-wide pages the chips replaced are gone, not hidden.
+func TestThePagesTheChipsReplacedAreGone(t *testing.T) {
+	s := newServer(t, newStore(t), nil)
+	for _, path := range []string{"/queue", "/skipped", "/notes", "/blocked"} {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", path, rec.Code)
+		}
 	}
 }
 
@@ -353,8 +461,7 @@ func TestTheTableStateIsInTheURL(t *testing.T) {
 func TestPagesSurviveAnEmptyDatabase(t *testing.T) {
 	s := newServer(t, newStore(t), nil)
 	for _, path := range []string{"/", "/libraries", "/library/movies", "/history",
-		"/file?path=%2Fmnt%2Fmedia%2Fmovies%2FNothing.mkv",
-		"/queue", "/skipped", "/notes", "/blocked"} {
+		"/file?path=%2Fmnt%2Fmedia%2Fmovies%2FNothing.mkv"} {
 		body := get(t, s, path).Body.String()
 		if strings.Contains(body, "<no value>") {
 			t.Errorf("%s rendered a missing value", path)
@@ -362,51 +469,6 @@ func TestPagesSurviveAnEmptyDatabase(t *testing.T) {
 	}
 	mustContain(t, get(t, s, "/").Body.String(), "Nothing has been scanned yet",
 		"an empty database says so plainly")
-}
-
-// The default view of the decisions page is the one worth auditing: encodes
-// this tool declined on the bitrate floor.
-func TestDecisionsPageDefaultsToTheDeclinedEncodes(t *testing.T) {
-	db := newStore(t)
-	populate(t, db)
-	body := get(t, newServer(t, db, nil), "/skipped").Body.String()
-
-	mustContain(t, body, "Under The Floor.mkv", "the declined encode is listed by default")
-	if strings.Contains(body, "Already HEVC.mkv") {
-		t.Error("the default view listed a file from another group")
-	}
-}
-
-// Landing on "no files in this group" tells a new operator nothing, so when
-// nothing has been declined on the floor the page shows what there is.
-func TestTheDecisionsPageDoesNotDeadEndWhenNothingWasDeclined(t *testing.T) {
-	db := newStore(t)
-	ctx := context.Background()
-	mtime := now.Add(-72 * time.Hour)
-	path := "/mnt/media/movies/Already HEVC.mkv"
-
-	if _, err := db.Observe(ctx, []store.Sighting{{Path: path, Size: 1 << 30, ModTime: mtime}}, now); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.RecordDecision(ctx, path, 1<<30, mtime, store.Decision{
-		Fingerprint: "x", DecidedAt: now,
-		Action: decide.ActionNone, Video: decide.VideoCopy}); err != nil {
-		t.Fatal(err)
-	}
-
-	mustContain(t, get(t, newServer(t, db, nil), "/skipped").Body.String(),
-		"Already HEVC.mkv", "with no declined encodes the page still shows the decisions there are")
-}
-
-func TestDecisionsPageFiltersToOneGroup(t *testing.T) {
-	db := newStore(t)
-	populate(t, db)
-	body := get(t, newServer(t, db, nil), "/skipped?action=none&video=copy").Body.String()
-
-	mustContain(t, body, "Already HEVC.mkv", "the selected group is listed")
-	if strings.Contains(body, "Under The Floor.mkv") {
-		t.Error("a file outside the selected group was listed")
-	}
 }
 
 func TestRunningWorkIsShownWithItsProgress(t *testing.T) {

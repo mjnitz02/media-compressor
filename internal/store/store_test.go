@@ -195,7 +195,8 @@ func TestADecisionIsOnlyACacheHitForTheProfileThatMadeIt(t *testing.T) {
 		Profile: "standard", Fingerprint: "fingerprint-1", DecidedAt: t0,
 		Action: decide.ActionNone, Video: decide.VideoSkippedFloor,
 		Reason: "2100 kbps below floor 3000", SourceKbps: 4200, TargetKbps: 2100,
-		Notes: []string{"kept the last audio track"},
+		Notes: []decide.Note{{Level: decide.NoteNotable, Code: decide.NoteLastTrackKept,
+			Text: "kept the last audio track"}},
 	}); err != nil {
 		t.Fatalf("RecordDecision: %v", err)
 	}
@@ -213,8 +214,9 @@ func TestADecisionIsOnlyACacheHitForTheProfileThatMadeIt(t *testing.T) {
 	if got := d.Plan().Reason; got != "2100 kbps below floor 3000" {
 		t.Errorf("Plan().Reason = %q", got)
 	}
-	if len(d.Notes) != 1 || d.Notes[0] != "kept the last audio track" {
-		t.Errorf("Notes = %v", d.Notes)
+	want := decide.Note{Level: decide.NoteNotable, Code: decide.NoteLastTrackKept, Text: "kept the last audio track"}
+	if len(d.Notes) != 1 || d.Notes[0] != want {
+		t.Errorf("Notes = %+v, want the note back with its level and code", d.Notes)
 	}
 
 	// Editing the floor in config.yaml changes the fingerprint, and every
@@ -378,7 +380,7 @@ func TestJobHistoryRecordsBothOutcomes(t *testing.T) {
 	}
 	if err := s.FinishJob(ctx, id, JobFinish{
 		FinishedAt: t0.Add(40 * time.Minute), Elapsed: 40 * time.Minute,
-		SizeAfter: 5_000_000_000, Notes: []string{"three hard links"},
+		SizeAfter: 5_000_000_000, Notes: []decide.Note{{Level: decide.NoteInfo, Text: "three hard links"}},
 	}); err != nil {
 		t.Fatalf("FinishJob: %v", err)
 	}
@@ -507,13 +509,6 @@ func TestCountsSummarisesTheDatabase(t *testing.T) {
 		t.Errorf("BlockedFiles = %+v", blocked)
 	}
 
-	pending, err := s.PendingFiles(ctx, 10)
-	if err != nil {
-		t.Fatalf("PendingFiles: %v", err)
-	}
-	if len(pending) != 2 {
-		t.Errorf("PendingFiles returned %d, want the remux and the encode", len(pending))
-	}
 }
 
 func TestProfileFingerprintTracksEveryQualityLever(t *testing.T) {

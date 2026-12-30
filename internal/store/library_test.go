@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/mjnitz02/media-compressor/internal/decide"
 )
 
 // The two libraries here are the shape that matters: adjacent roots whose
@@ -58,10 +60,17 @@ func seed(t *testing.T, s *Store, ctx context.Context, root string) {
 		}
 	}
 	record(0, Decision{Action: "encode", Video: "encode", TargetKbps: 4000})
-	record(1, Decision{Action: "remux", Video: "copy"})
+	record(1, Decision{Action: "remux", Video: "copy",
+		// Info first on purpose, so the notable marker has to be found on a
+		// line other than the first.
+		Notes: []decide.Note{
+			{Level: decide.NoteInfo, Code: decide.NoteTagsUntrusted, Text: "kept every audio track"},
+			{Level: decide.NoteNotable, Code: decide.NoteLastTrackKept, Text: "kept audio track 0"},
+		}})
 	record(2, Decision{Action: "none", Video: "copy"})
 	record(3, Decision{Action: "none", Video: "skipped_floor", TargetKbps: 2410,
-		Notes: []string{"kept every audio track"}})
+		Notes: []decide.Note{{Level: decide.NoteInfo, Code: decide.NoteTagsUntrusted,
+			Text: "kept every audio track"}}})
 	record(4, Decision{Action: "error", Video: ""})
 	// files[5] stays undecided on purpose.
 	record(6, Decision{Action: "encode", Video: "encode", TargetKbps: 5000})
@@ -106,8 +115,10 @@ func TestSegmentsAccountForEveryFile(t *testing.T) {
 	if st.Undecided != 1 {
 		t.Errorf("not yet decided: want 1, got %d", st.Undecided)
 	}
-	if st.Noted != 1 {
-		t.Errorf("carrying a note: want 1, got %d", st.Noted)
+	// The remux carries a notable note and an info one; it counts once, as
+	// notable. The floor-declined file carries only info.
+	if st.NotableNotes != 1 || st.InfoNotes != 1 {
+		t.Errorf("notes: want 1 notable and 1 info, got %d and %d", st.NotableNotes, st.InfoNotes)
 	}
 }
 
@@ -152,7 +163,8 @@ func TestAChipCountMatchesTheRowsItLists(t *testing.T) {
 		{FilterLeftAlone, st.LeftAlone},
 		{FilterDeclined, st.FloorAll},
 		{FilterFailed, st.Failed},
-		{FilterNoted, st.Noted},
+		{FilterNotable, st.NotableNotes},
+		{FilterInfo, st.InfoNotes},
 		{FilterAll, st.Total},
 	} {
 		page, err := s.FilesInLibrary(ctx, FileQuery{

@@ -35,7 +35,7 @@ type JobFinish struct {
 	SizeAfter  int64
 	Err        error
 	FFmpegTail string
-	Notes      []string
+	Notes      []decide.Note
 }
 
 // JobRecord is one row of history.
@@ -54,7 +54,7 @@ type JobRecord struct {
 	SizeAfter  int64
 	Error      string
 	FFmpegTail string
-	Notes      []string
+	Notes      []decide.Note
 }
 
 // Saved is how many bytes this job reclaimed. Negative is possible in
@@ -234,16 +234,4 @@ func (s *Store) BlockedFiles(ctx context.Context, limit int) ([]FileState, error
 	return s.queryFiles(ctx,
 		"SELECT "+fileColumns+" FROM files WHERE failures > 0 ORDER BY failures DESC, failed_at DESC LIMIT ?",
 		limit)
-}
-
-// PendingFiles lists files whose cached decision says there is work to do.
-// The queue view in Phase 5 is this query.
-func (s *Store) PendingFiles(ctx context.Context, limit int) ([]FileState, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	return s.queryFiles(ctx, "SELECT "+fileColumns+` FROM files
-		WHERE decided_at > 0 AND action IN (?, ?) AND failures = 0
-		ORDER BY path LIMIT ?`,
-		string(decide.ActionRemux), string(decide.ActionEncode), limit)
 }

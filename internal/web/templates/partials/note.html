@@ -1,0 +1,3 @@
+{{/* One note, with its level shown as a word as well as a colour. The level
+     came from where the note was raised; nothing here works it out. */}}
+{{define "note"}}<div class="note {{.Level}}"><span class="pill {{.Level}}">{{.Level}}</span> {{.Text}}</div>{{end}}

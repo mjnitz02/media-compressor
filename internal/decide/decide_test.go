@@ -266,8 +266,13 @@ func TestNeverLeavesAFileSilent(t *testing.T) {
 	if strings.Contains(args(plan), "-map -0:a:0") {
 		t.Fatalf("dropped the only audio track, leaving a silent file: %s", args(plan))
 	}
-	if len(plan.Notes) == 0 {
-		t.Error("rescued the track but recorded no note explaining why")
+	if len(plan.Notes) != 1 {
+		t.Fatalf("rescued the track but recorded %d notes, want one explaining why", len(plan.Notes))
+	}
+	// Notable, not info: the configuration asked for something this tool
+	// refused to do to this file.
+	if n := plan.Notes[0]; n.Level != decide.NoteNotable || n.Code != decide.NoteLastTrackKept {
+		t.Errorf("rescue note is %s/%s, want %s/%s", n.Level, n.Code, decide.NoteNotable, decide.NoteLastTrackKept)
 	}
 	// It still gets normalised like any other kept multichannel track.
 	if !strings.Contains(args(plan), "-c:a:0 ac3") {
@@ -339,8 +344,13 @@ func TestTagsAreNotPrunedOnWhenNoExpectedLanguageIsPresent(t *testing.T) {
 			t.Errorf("pruned %s on tags that are not credible: %s", drop, args(plan))
 		}
 	}
-	if len(plan.Notes) == 0 {
-		t.Error("kept everything but recorded no note saying why")
+	if len(plan.Notes) != 1 {
+		t.Fatalf("kept everything but recorded %d notes, want one saying why", len(plan.Notes))
+	}
+	// Info: this is the credibility rule working as designed, and it fires on
+	// thousands of anime files. A warning here would make every warning noise.
+	if n := plan.Notes[0]; n.Level != decide.NoteInfo || n.Code != decide.NoteTagsUntrusted {
+		t.Errorf("credibility note is %s/%s, want %s/%s", n.Level, n.Code, decide.NoteInfo, decide.NoteTagsUntrusted)
 	}
 }
 

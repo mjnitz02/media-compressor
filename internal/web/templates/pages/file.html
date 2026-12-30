@@ -25,8 +25,8 @@
 
 {{if .Decision.Notes}}
 <h2>Notes</h2>
-<p class="lede">A note records that a safety rule overrode the configuration, or that standard processing came out conservative and why. Most are the second kind and want no action.</p>
-{{range .Decision.Notes}}<div class="note">{{.}}</div>{{end}}
+<p class="lede"><em>Info</em> explains why standard processing came out conservative, and wants no action. <em>Notable</em> means a safety rule overrode the configuration for this file. <em>Warning</em> means something is now wrong on disk or in config.</p>
+{{range .Decision.Notes}}{{template "note" .}}{{end}}
 {{end}}
 
 <h2>Is it eligible</h2>

@@ -159,7 +159,11 @@ var filterLabels = []struct {
 	{store.FilterLeftAlone, "left alone", func(s store.LibraryStats) int { return s.LeftAlone }},
 	{store.FilterDeclined, "declined on the floor", func(s store.LibraryStats) int { return s.FloorAll }},
 	{store.FilterFailed, "failed", func(s store.LibraryStats) int { return s.Failed }},
-	{store.FilterNoted, "notes", func(s store.LibraryStats) int { return s.Noted }},
+	// Two note chips, not one. The info note about untrustworthy language
+	// tags fires on thousands of anime files; counted together with the
+	// rare notable one it made the old Notes count mean nothing.
+	{store.FilterNotable, "notable", func(s store.LibraryStats) int { return s.NotableNotes }},
+	{store.FilterInfo, "info notes", func(s store.LibraryStats) int { return s.InfoNotes }},
 	{store.FilterAll, "all", func(s store.LibraryStats) int { return s.Total }},
 }
 

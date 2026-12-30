@@ -5,8 +5,9 @@
 {{if .NeedsYou}}
 <ul class="needsyou">
   {{range .NeedsYou}}
-  <li>{{if .Count}}<strong>{{.Count}} files</strong> {{end}}{{.Text}}
-    {{if .Href}}<a href="{{.Href}}">look</a>{{end}}</li>
+  <li>{{if .Count}}<strong>{{.Count}} {{if eq .Count 1}}file{{else}}files{{end}}</strong> {{end}}{{.Text}}
+    {{if .Href}}<a href="{{.Href}}">look</a>{{end}}
+    {{if .Detail}}<div class="muted example">newest: {{.Detail}}</div>{{end}}</li>
   {{end}}
 </ul>
 {{end}}

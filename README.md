@@ -99,7 +99,7 @@ encode (8)
       8412 kbps -> hevc 4206 kbps (min 2944, max 5467) via hevc_vaapi
       drop audio:2 dts (fra) -- language fra not in keep list
 
-safety notes (1) -- a rule overrode the profile
+notable (1) -- a safety rule overrode the profile
   Some Import.mkv
       kept audio track 0 (aac, language "chi") even though it matches no keep
       rule: dropping it would leave the file with no audio
@@ -171,11 +171,21 @@ to know that the declining is right is to be able to read the reasons. So every
 row carries the reason string the decision engine produced, verbatim, rather
 than a status code the page translates back into English.
 
-Four pages from the first version — Outstanding, Decisions, Notes and Held
-back — still work and are linked from a disclosure in the footer. They answer
-their question across every library at once, which is what made them unusable
-at this scale, and they go once the chips have been proved against them. See
-[docs/ui-redesign.md](docs/ui-redesign.md) for the reasoning and
+Notes have three levels, set where each note is raised:
+
+| Level | Means | Where it shows |
+|---|---|---|
+| **info** | Standard processing came out conservative, and why. By far the commonest: every audio track kept because no track is in a primary language, so the tags are not trusted | The file page, and the *info notes* chip |
+| **notable** | A safety rule overrode the configuration for this one file, such as keeping the last audio track rather than leaving it silent | The *notable* chip on the library page |
+| **warning** | Something is now wrong on disk or in config, such as a replacement that could not be given its original owner | One line per cause on Now, with a count, for replacements in the last week |
+
+A wrong `PUID`/`PGID` makes the ownership warning fire on every replacement,
+so it shows as one line ("3000 files replaced in the last week could not be
+given their original owner") with the newest note quoted under it, never as
+3000 rows. The `plan`/`run` report makes the same split: warnings and notable
+notes listed per file, info notes counted by cause.
+
+See [docs/ui-redesign.md](docs/ui-redesign.md) for the reasoning and
 [docs/plan.md](docs/plan.md) for what is built.
 
 Two things on it write anything. **Run a pass now** asks the loop for the pass

@@ -67,13 +67,20 @@ type LibraryStats struct {
 	Unplannable int
 	Undecided   int
 
-	// These two are filter-chip counts, not bar segments, and they overlap
-	// the six above on purpose. An encode declined on the floor can still
-	// need a remux for its audio, so that file is counted in NeedsWork and
-	// again in FloorAll -- which is right for a chip ("show me everything
-	// the floor declined") and wrong for a bar. Never add these into one.
+	// These are filter-chip counts, not bar segments, and they overlap the
+	// six above on purpose. An encode declined on the floor can still need a
+	// remux for its audio, so that file is counted in NeedsWork and again in
+	// FloorAll -- which is right for a chip ("show me everything the floor
+	// declined") and wrong for a bar. Never add these into one.
 	FloorAll int
-	Noted    int
+
+	// NotableNotes and InfoNotes split the noted files by the highest level
+	// they carry, so the two are disjoint with each other (though not with
+	// the six). The split is the point: the info note about untrustworthy
+	// language tags fires on thousands of anime files, and counted together
+	// with the rare notable one it made the old Notes count meaningless.
+	NotableNotes int
+	InfoNotes    int
 }
 
 // LibraryStats counts one library's files by what was concluded about them.
@@ -92,6 +99,8 @@ func (s *Store) LibraryStats(ctx context.Context, roots []string) (LibraryStats,
 		sql.Named("remux", string(decide.ActionRemux)),
 		sql.Named("none", string(decide.ActionNone)),
 		sql.Named("floor", string(decide.VideoSkippedFloor)),
+		sql.Named("notable", noteLevelMarker(decide.NoteNotable)),
+		sql.Named("warning", noteLevelMarker(decide.NoteWarning)),
 	}
 	args = append(args, rangeArgs...)
 
@@ -114,14 +123,18 @@ func (s *Store) LibraryStats(ctx context.Context, roots []string) (LibraryStats,
 				AND action NOT IN (:encode, :remux, :none)), 0),
 			COALESCE(SUM(decided_at = 0 AND failures = 0), 0),
 
-			-- The two overlapping chip counts.
+			-- The overlapping chip counts. A file's notes count once, at
+			-- the highest level among them.
 			COALESCE(SUM(video = :floor), 0),
-			COALESCE(SUM(notes <> ''), 0)
+			COALESCE(SUM(instr(char(10) || notes, :notable) > 0
+				OR instr(char(10) || notes, :warning) > 0), 0),
+			COALESCE(SUM(notes <> '' AND instr(char(10) || notes, :notable) = 0
+				AND instr(char(10) || notes, :warning) = 0), 0)
 		FROM files WHERE `+where,
 		args...).Scan(
 		&st.Total, &st.Bytes,
 		&st.NeedsWork, &st.LeftAlone, &st.Declined, &st.Failed, &st.Unplannable, &st.Undecided,
-		&st.FloorAll, &st.Noted)
+		&st.FloorAll, &st.NotableNotes, &st.InfoNotes)
 	return st, err
 }
 
@@ -180,14 +193,15 @@ const (
 	FilterLeftAlone Filter = "left-alone"
 	FilterDeclined  Filter = "declined"
 	FilterFailed    Filter = "failed"
-	FilterNoted     Filter = "notes"
+	FilterNotable   Filter = "notable"
+	FilterInfo      Filter = "info"
 	FilterAll       Filter = "all"
 )
 
 // condition is the SQL this filter selects by, with its bound arguments. It
 // mirrors LibraryStats exactly -- a chip whose count and whose rows disagree
-// is worse than either on its own -- except that the overlapping chips
-// (declined, notes) are the broad definition there too.
+// is worse than either on its own -- including the overlapping chips
+// (declined, notable, info), which use the same definitions there.
 func (f Filter) condition() (string, []any) {
 	switch f {
 	case FilterNeedsWork:
@@ -200,8 +214,12 @@ func (f Filter) condition() (string, []any) {
 		return "video = ?", []any{string(decide.VideoSkippedFloor)}
 	case FilterFailed:
 		return "failures > 0", nil
-	case FilterNoted:
-		return "notes <> ''", nil
+	case FilterNotable:
+		return "instr(char(10) || notes, ?) > 0 OR instr(char(10) || notes, ?) > 0",
+			[]any{noteLevelMarker(decide.NoteNotable), noteLevelMarker(decide.NoteWarning)}
+	case FilterInfo:
+		return "notes <> '' AND instr(char(10) || notes, ?) = 0 AND instr(char(10) || notes, ?) = 0",
+			[]any{noteLevelMarker(decide.NoteNotable), noteLevelMarker(decide.NoteWarning)}
 	}
 	return "1", nil
 }
@@ -210,7 +228,7 @@ func (f Filter) condition() (string, []any) {
 // URL falls back to the default rather than silently listing everything.
 func (f Filter) Valid() bool {
 	switch f {
-	case FilterNeedsWork, FilterLeftAlone, FilterDeclined, FilterFailed, FilterNoted, FilterAll:
+	case FilterNeedsWork, FilterLeftAlone, FilterDeclined, FilterFailed, FilterNotable, FilterInfo, FilterAll:
 		return true
 	}
 	return false

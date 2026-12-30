@@ -2,129 +2,108 @@ package store
 
 import (
 	"context"
+	"sort"
+	"time"
 
 	"github.com/mjnitz02/media-compressor/internal/decide"
 )
 
-// The queries in this file exist for the web UI, and they are all reads. The
-// question they answer between them is the one the operator actually has:
-// "what has this thing decided about my library, and do I agree with it?"
+// The queries in this file exist for the web UI, and they are all reads.
 //
-// Nothing here interprets a decision. The reason strings are the ones decide
-// produced, verbatim, which is deliberate -- a status code the UI translates
-// back into English is a second place for the meaning to drift, and this has
-// to make sense to somebody who last looked six months ago.
+// Nothing here interprets a decision. The reason strings and notes are the
+// ones decide and encode produced, verbatim, which is deliberate -- a status
+// code the UI translates back into English is a second place for the meaning
+// to drift, and this has to make sense to somebody who last looked six months
+// ago.
 
-// DecisionGroup is one bucket of "what did it conclude, and about how many
-// files". Action and Video are separate because they answer different
-// questions: a file can be left alone as a whole while its video was
-// specifically declined on the bitrate floor, and that pairing is the single
-// most interesting number in the database.
-type DecisionGroup struct {
-	Action decide.Action
-	Video  decide.VideoDecision
-	Count  int
+// WarningGroup is every warning-level note with one cause, counted once.
+//
+// A wrong PUID/PGID makes the ownership warning fire on every replacement
+// identically. Four thousand rows is a strictly worse way to say that than
+// one line with a count, so warnings are grouped by Code and the newest one
+// is kept as the example: its text is the verbatim explanation, and its path
+// is somewhere to start looking.
+type WarningGroup struct {
+	Code string
+
+	// Files is how many distinct paths raised it. A file retried after a
+	// failure can have two jobs; it is still one file with the problem.
+	Files int
+
+	// Example and ExamplePath are from the newest job that raised it, and
+	// LatestAt is when that job started.
+	Example     string
+	ExamplePath string
+	LatestAt    time.Time
 }
 
-// DecisionGroups counts every cached decision by what it concluded, commonest
-// first. This is the top of the skipped view: the shape of the whole library
-// in six or seven rows.
-func (s *Store) DecisionGroups(ctx context.Context) ([]DecisionGroup, error) {
+// RecentWarnings groups the warning-level notes on jobs started at or after
+// since, biggest group first.
+//
+// Warnings live on jobs and never on files: they are raised by the replace
+// itself, and the file row is forgotten the moment that succeeds. The window
+// is the caller's choice and is what lets a fixed problem stop being reported
+// -- the jobs table keeps everything forever, so "ever" would mean a PUID set
+// wrong for one afternoon two years ago is still on the front page.
+//
+// The text column is filtered in SQL by its level marker and the lines are
+// parsed here. The jobs table holds one row per replacement, not per file
+// seen, and jobs_started bounds the scan to the window.
+func (s *Store) RecentWarnings(ctx context.Context, since time.Time) ([]WarningGroup, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT action, video, COUNT(*) FROM files
-		WHERE decided_at > 0
-		GROUP BY action, video
-		ORDER BY COUNT(*) DESC`)
+		SELECT path, started_at, notes FROM jobs
+		WHERE started_at >= ? AND instr(char(10) || notes, ?) > 0
+		ORDER BY started_at DESC, id DESC`,
+		unix(since), noteLevelMarker(decide.NoteWarning))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []DecisionGroup
+	groups := map[string]*WarningGroup{}
+	seen := map[string]map[string]bool{}
 	for rows.Next() {
-		var g DecisionGroup
-		var action, video string
-		if err := rows.Scan(&action, &video, &g.Count); err != nil {
+		var path, notes string
+		var started int64
+		if err := rows.Scan(&path, &started, &notes); err != nil {
 			return nil, err
 		}
-		g.Action, g.Video = decide.Action(action), decide.VideoDecision(video)
-		out = append(out, g)
+		for _, n := range splitNotes(notes) {
+			if n.Level != decide.NoteWarning {
+				continue
+			}
+			g, ok := groups[n.Code]
+			if !ok {
+				// Rows arrive newest first, so the first one seen for a code
+				// is its example.
+				g = &WarningGroup{Code: n.Code, Example: n.Text, ExamplePath: path,
+					LatestAt: fromUnix(started)}
+				groups[n.Code] = g
+				seen[n.Code] = map[string]bool{}
+			}
+			if !seen[n.Code][path] {
+				seen[n.Code][path] = true
+				g.Files++
+			}
+		}
 	}
-	return out, rows.Err()
-}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 
-// FilesByDecision lists the files in one bucket, with the reason each was
-// given. An empty action or video means "any", so the caller can ask for one
-// axis without inventing a value for the other.
-func (s *Store) FilesByDecision(ctx context.Context, action decide.Action, video decide.VideoDecision, limit int) ([]FileState, error) {
-	if limit <= 0 {
-		limit = 200
+	out := make([]WarningGroup, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, *g)
 	}
-	// Built rather than written out because either half may be absent, and
-	// two optional filters is four static queries otherwise.
-	where := "decided_at > 0"
-	args := []any{}
-	if action != "" {
-		where += " AND action = ?"
-		args = append(args, string(action))
-	}
-	if video != "" {
-		where += " AND video = ?"
-		args = append(args, string(video))
-	}
-	args = append(args, limit)
-
-	return s.queryFiles(ctx,
-		"SELECT "+fileColumns+" FROM files WHERE "+where+" ORDER BY path LIMIT ?", args...)
-}
-
-// FilesWithNotes lists files whose decision recorded a safety note.
-//
-// A note means a rule overrode the configuration -- most often that dropping
-// the last audio track was refused. It is the one thing in here worth reading
-// proactively rather than looking up, because it says the config asked for
-// something this tool would not do.
-func (s *Store) FilesWithNotes(ctx context.Context, limit int) ([]FileState, error) {
-	if limit <= 0 {
-		limit = 200
-	}
-	return s.queryFiles(ctx, "SELECT "+fileColumns+` FROM files
-		WHERE decided_at > 0 AND notes <> '' ORDER BY path LIMIT ?`, limit)
-}
-
-// JobsWithNotes lists finished work that recorded a note, newest first. These
-// are the notes from the encode itself -- a chown that could not be done, a
-// source with other hardlinks to it -- rather than from the decision.
-func (s *Store) JobsWithNotes(ctx context.Context, limit int) ([]JobRecord, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	return s.queryJobs(ctx, "SELECT "+jobColumns+` FROM jobs
-		WHERE notes <> '' ORDER BY started_at DESC, id DESC LIMIT ?`, limit)
-}
-
-// NoteCounts is how many files and finished jobs carry a note, so the nav can
-// say whether the notes page is worth opening without loading it.
-func (s *Store) NoteCounts(ctx context.Context) (files, jobs int, err error) {
-	if err = s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM files WHERE notes <> ''").Scan(&files); err != nil {
-		return 0, 0, err
-	}
-	if err = s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM jobs WHERE notes <> ''").Scan(&jobs); err != nil {
-		return 0, 0, err
-	}
-	return files, jobs, nil
-}
-
-// PendingCount is how much work is outstanding, without listing it. The
-// dashboard wants the number even when the list is 4,000 rows long.
-func (s *Store) PendingCount(ctx context.Context) (int, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM files
-		WHERE decided_at > 0 AND action IN (?, ?) AND failures = 0`,
-		string(decide.ActionRemux), string(decide.ActionEncode)).Scan(&n)
-	return n, err
+	// Biggest first, and by code after that so the order is stable from one
+	// page load to the next.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Files != out[j].Files {
+			return out[i].Files > out[j].Files
+		}
+		return out[i].Code < out[j].Code
+	})
+	return out, nil
 }
 
 func (s *Store) queryFiles(ctx context.Context, query string, args ...any) ([]FileState, error) {

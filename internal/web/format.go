@@ -34,10 +34,6 @@ var funcs = template.FuncMap{
 	"shortName":   shortName,
 	"width":       width,
 	"mul":         func(f, n float64) float64 { return f * n },
-
-	// actionCount exists because ByAction is keyed by decide.Action, and a
-	// template's map lookup will not convert a plain string to a named type.
-	"actionCount": func(m map[decide.Action]int, key string) int { return m[decide.Action(key)] },
 }
 
 // since is how long something running has been running.

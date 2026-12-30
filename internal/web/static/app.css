@@ -136,9 +136,16 @@ tbody tr:last-child td { border-bottom: none; }
 td.path { max-width: 34rem; overflow-wrap: anywhere; }
 td.paths div { color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
 
-td.err { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.88rem; max-width: 32rem; }
 tr.detail td { padding-top: 0; border-bottom: 1px solid var(--line); font-size: 0.9rem; }
-tr.detail.note td, .note { color: var(--warn); }
+/* Notes by level. Info is the overwhelming majority and is deliberately the
+   quietest thing on the page; only a warning gets the warning colour. */
+.note { margin: 0.15rem 0; }
+.note.info { color: var(--muted); }
+.note.notable { color: var(--ink); }
+.note.warning { color: var(--warn); }
+.pill.info { color: var(--muted); }
+.pill.notable { color: var(--busy); }
+.pill.warning { color: var(--warn); }
 tr.cleared td { color: var(--accent); }
 
 .pill { font-size: 0.75rem; padding: 0.05rem 0.4rem; border-radius: 999px; border: 1px solid currentColor; }
@@ -217,6 +224,7 @@ form { display: inline; margin: 0; }
 	gap: 0.4rem;
 }
 .needsyou a { margin-left: 0.4rem; }
+.needsyou .example { font-size: 0.85rem; overflow-wrap: anywhere; }
 
 /* ---- Filter chips ---------------------------------------------------- */
 

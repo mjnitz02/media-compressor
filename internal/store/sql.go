@@ -378,14 +378,57 @@ func fromUnix(n int64) time.Time {
 	return time.Unix(n, 0)
 }
 
-func joinNotes(notes []string) string { return strings.Join(notes, "\n") }
+// Notes are stored one per line as level, code and text separated by tabs,
+// in the TEXT column that already held them as plain lines. No migration and
+// no new table: a line is still readable in the sqlite3 shell, and the level
+// is a prefix SQL can test for without parsing (see noteLevelMarker).
+//
+// A line with no tab was written before notes had levels. It is read back as
+// info with no code, which is right for nearly all of them -- the old
+// highest-volume note is info -- and the alternative, guessing a level by
+// matching the sentence, is exactly the drift levels exist to prevent. Those
+// lines age out as files are re-decided or replaced.
+func joinNotes(notes []decide.Note) string {
+	lines := make([]string, 0, len(notes))
+	for _, n := range notes {
+		level := n.Level
+		if level == "" {
+			level = decide.NoteInfo
+		}
+		// A newline inside the text would split one note into two on the
+		// way back, so it is flattened. No note produces one today; an error
+		// message passed through one some day might.
+		text := strings.ReplaceAll(n.Text, "\n", " ")
+		lines = append(lines, string(level)+"\t"+n.Code+"\t"+text)
+	}
+	return strings.Join(lines, "\n")
+}
 
-func splitNotes(s string) []string {
+func splitNotes(s string) []decide.Note {
 	if s == "" {
 		return nil
 	}
-	return strings.Split(s, "\n")
+	lines := strings.Split(s, "\n")
+	out := make([]decide.Note, 0, len(lines))
+	for _, line := range lines {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) != 3 {
+			out = append(out, decide.Note{Level: decide.NoteInfo, Text: line})
+			continue
+		}
+		out = append(out, decide.Note{Level: decide.NoteLevel(parts[0]), Code: parts[1], Text: parts[2]})
+	}
+	return out
 }
+
+// noteLevelMarker is what a notes column contains when it holds at least one
+// note of this level, once a newline is put in front of the whole column:
+// every line, the first included, then starts "\n<level>\t". Use it as
+//
+//	instr(char(10) || notes, ?) > 0
+//
+// with this as the argument.
+func noteLevelMarker(l decide.NoteLevel) string { return "\n" + string(l) + "\t" }
 
 // escapeLike protects a path used as a LIKE prefix. Media filenames contain
 // underscores constantly, and an unescaped one is LIKE's single-character
