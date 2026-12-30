@@ -20,6 +20,12 @@ go.work.sum
 # Dependency vendoring is off by default; ignore it unless deliberately added.
 /vendor/
 
+# --- Tooling ------------------------------------------------------------
+# golangci-lint and gitleaks, downloaded by scripts/tools.sh.
+.tools/
+# uv's environment for Task and prek (see pyproject.toml).
+.venv/
+
 # --- Claude / agent tooling -------------------------------------------
 CLAUDE.md
 CLAUDE.local.md

@@ -282,9 +282,22 @@ Requires Go 1.27+ and ffmpeg. No node, and no frontend build step: the pages
 are `html/template`, one stylesheet and one vendored copy of HTMX, all compiled
 into the binary.
 
-Every pull request runs four required checks: `go test -race` (with gofmt and
-`go vet`), `golangci-lint`, a gitleaks scan of the full history, and a build of
-the image that proves `hevc_vaapi` and `hevc_qsv` are in it and that the
+Day-to-day commands go through [Task](https://taskfile.dev), and `task` alone
+lists them. Task and the [prek](https://prek.j178.dev/) hook runner are pinned
+in `uv.lock`, and golangci-lint and gitleaks in `scripts/tools.sh`, so CI and a
+local run use the same versions. Python is not involved; uv is only the pin.
+
+```
+uv run task install              # Task, prek, golangci-lint, gitleaks
+uv run task pre-commit-install   # git hooks: gofmt, golangci-lint, gitleaks
+uv run task test                 # go test -race ./...
+uv run task lint                 # gofmt, then golangci-lint
+uv run task check                # every hook over the tree, then the history scan
+```
+
+Every pull request runs four required checks: `go test -race`, every git hook
+over the whole tree (gofmt, `golangci-lint` with `go vet`, and the rest), a
+gitleaks scan of the full history, and a build of the image that proves `hevc_vaapi` and `hevc_qsv` are in it and that the
 PUID/PGID drop works. CodeQL analyses the Go and the workflows alongside them.
 
 A merge to `main` publishes the image to GHCR and attaches the bare

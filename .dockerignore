@@ -24,6 +24,16 @@ config.yml
 /temp/
 /data/
 
+# Local tooling: downloaded linters and uv's environment. Neither is needed to
+# build, and .tools alone is tens of megabytes of binaries.
+.tools
+.venv
+scripts
+Taskfile.yml
+pyproject.toml
+uv.lock
+.pre-commit-config.yaml
+
 # Build output from a host build.
 /media-compressor
 *.test
